@@ -1,0 +1,178 @@
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
+using System.Text;
+using System.Text.Json;
+using DaemonSleeper.Core.Models;
+using DaemonSleeper.Core.Native;
+using DaemonSleeper.Core.Serialization;
+
+namespace DaemonSleeper.Tests;
+
+public sealed class NativeStructLayoutTests
+{
+    [Fact]
+    public void EtwStructs_MatchExactWindowsX64AbiSizesAndOffsets()
+    {
+        Assert.True(Environment.Is64BitProcess, "DaemonSleeper targets x64 only.");
+
+        Assert.Equal(48, Unsafe.SizeOf<EtwProcessWatcher.WNODE_HEADER>());
+        Assert.Equal(120, Unsafe.SizeOf<EtwProcessWatcher.EVENT_TRACE_PROPERTIES>());
+        Assert.Equal(0x68, (int)Marshal.OffsetOf<EtwProcessWatcher.EVENT_TRACE_PROPERTIES>(nameof(EtwProcessWatcher.EVENT_TRACE_PROPERTIES.LoggerThreadId)));
+        Assert.Equal(0x70, (int)Marshal.OffsetOf<EtwProcessWatcher.EVENT_TRACE_PROPERTIES>(nameof(EtwProcessWatcher.EVENT_TRACE_PROPERTIES.LogFileNameOffset)));
+        Assert.Equal(0x74, (int)Marshal.OffsetOf<EtwProcessWatcher.EVENT_TRACE_PROPERTIES>(nameof(EtwProcessWatcher.EVENT_TRACE_PROPERTIES.LoggerNameOffset)));
+
+        Assert.Equal(448, Unsafe.SizeOf<EtwProcessWatcher.EVENT_TRACE_LOGFILEW>());
+        Assert.Equal(0x000, (int)Marshal.OffsetOf<EtwProcessWatcher.EVENT_TRACE_LOGFILEW>(nameof(EtwProcessWatcher.EVENT_TRACE_LOGFILEW.LogFileName)));
+        Assert.Equal(0x008, (int)Marshal.OffsetOf<EtwProcessWatcher.EVENT_TRACE_LOGFILEW>(nameof(EtwProcessWatcher.EVENT_TRACE_LOGFILEW.LoggerName)));
+        Assert.Equal(0x01C, (int)Marshal.OffsetOf<EtwProcessWatcher.EVENT_TRACE_LOGFILEW>(nameof(EtwProcessWatcher.EVENT_TRACE_LOGFILEW.ProcessTraceMode)));
+        Assert.Equal(0x190, (int)Marshal.OffsetOf<EtwProcessWatcher.EVENT_TRACE_LOGFILEW>(nameof(EtwProcessWatcher.EVENT_TRACE_LOGFILEW.BufferCallback)));
+        Assert.Equal(0x1A8, (int)Marshal.OffsetOf<EtwProcessWatcher.EVENT_TRACE_LOGFILEW>(nameof(EtwProcessWatcher.EVENT_TRACE_LOGFILEW.EventRecordCallback)));
+        Assert.Equal(0x1B0, (int)Marshal.OffsetOf<EtwProcessWatcher.EVENT_TRACE_LOGFILEW>(nameof(EtwProcessWatcher.EVENT_TRACE_LOGFILEW.IsKernelTrace)));
+        Assert.Equal(0x1B8, (int)Marshal.OffsetOf<EtwProcessWatcher.EVENT_TRACE_LOGFILEW>(nameof(EtwProcessWatcher.EVENT_TRACE_LOGFILEW.Context)));
+
+        Assert.Equal(16, Unsafe.SizeOf<EtwProcessWatcher.EVENT_DESCRIPTOR>());
+        Assert.Equal(80, Unsafe.SizeOf<EtwProcessWatcher.EVENT_HEADER>());
+        Assert.Equal(4, Unsafe.SizeOf<EtwProcessWatcher.ETW_BUFFER_CONTEXT>());
+        Assert.Equal(112, Unsafe.SizeOf<EtwProcessWatcher.EVENT_RECORD>());
+        Assert.Equal(0x58, (int)Marshal.OffsetOf<EtwProcessWatcher.EVENT_RECORD>(nameof(EtwProcessWatcher.EVENT_RECORD.ExtendedData)));
+        Assert.Equal(0x60, (int)Marshal.OffsetOf<EtwProcessWatcher.EVENT_RECORD>(nameof(EtwProcessWatcher.EVENT_RECORD.UserData)));
+        Assert.Equal(0x68, (int)Marshal.OffsetOf<EtwProcessWatcher.EVENT_RECORD>(nameof(EtwProcessWatcher.EVENT_RECORD.UserContext)));
+
+        Assert.Equal(16, Unsafe.SizeOf<EtwProcessWatcher.PROPERTY_DATA_DESCRIPTOR>());
+        Assert.Equal(568, Unsafe.SizeOf<EtwProcessWatcher.PROCESSENTRY32W>());
+        Assert.Equal(0x10, (int)Marshal.OffsetOf<EtwProcessWatcher.PROCESSENTRY32W>(nameof(EtwProcessWatcher.PROCESSENTRY32W.th32DefaultHeapID)));
+    }
+
+    [Fact]
+    public void IoAndScmStructs_MatchExactWindowsX64AbiSizesAndOffsets()
+    {
+        Assert.Equal(48, Unsafe.SizeOf<IoGuard.IO_COUNTERS>());
+
+        Assert.Equal(64, Unsafe.SizeOf<ServiceControlManager.QUERY_SERVICE_CONFIGW>());
+        Assert.Equal(0x10, (int)Marshal.OffsetOf<ServiceControlManager.QUERY_SERVICE_CONFIGW>(nameof(ServiceControlManager.QUERY_SERVICE_CONFIGW.lpBinaryPathName)));
+        Assert.Equal(0x28, (int)Marshal.OffsetOf<ServiceControlManager.QUERY_SERVICE_CONFIGW>(nameof(ServiceControlManager.QUERY_SERVICE_CONFIGW.lpDependencies)));
+
+        Assert.Equal(4, Unsafe.SizeOf<ServiceControlManager.SERVICE_DELAYED_AUTO_START_INFO>());
+        Assert.Equal(28, Unsafe.SizeOf<ServiceControlManager.SERVICE_STATUS>());
+        Assert.Equal(36, Unsafe.SizeOf<ServiceControlManager.SERVICE_STATUS_PROCESS>());
+    }
+
+    [Fact]
+    public void EtwStringDecodingAndBasenameExtraction_HandleNtUnicodeAndAnsiFallback()
+    {
+        byte[] unicodePath = Encoding.Unicode.GetBytes(@"\Device\HarddiskVolume3\Program Files\Adobe\Adobe Premiere Pro.exe" + "\0");
+        string decodedUnicode = EtwProcessWatcher.DecodeEtwString(unicodePath, unicodeExpected: true);
+        Assert.Equal("Adobe Premiere Pro.exe", EtwProcessWatcher.ExtractExeBasename(decodedUnicode));
+
+        byte[] ansiFallback = Encoding.ASCII.GetBytes("notepad.exe\0");
+        string decodedAnsi = EtwProcessWatcher.DecodeEtwString(ansiFallback, unicodeExpected: false);
+        Assert.Equal("notepad.exe", EtwProcessWatcher.ExtractExeBasename(decodedAnsi));
+    }
+
+    [Fact]
+    public async Task IoGuard_RequiresThreeConsecutiveIdleWindowsAndResetsOnSpike()
+    {
+        // Sequence: initial=1000, win1=+0 (idle 1), win2=+0 (idle 2), win3=+200_000 (spike -> reset!),
+        // win4=+0 (idle 1), win5=+0 (idle 2), win6=+0 (idle 3 -> Idle!)
+        ulong[] samples = [1000, 1000, 1000, 201_000, 201_000, 201_000, 201_000];
+        int callIndex = 0;
+
+        var guard = new IoGuard(
+            timeProvider: TimeProvider.System,
+            sampleWindow: TimeSpan.FromMilliseconds(20),
+            hardDeferralCap: TimeSpan.FromSeconds(5),
+            sampler: _ =>
+            {
+                int idx = Math.Min(callIndex++, samples.Length - 1);
+                return new IoReadSample(Exists: true, AccessDenied: false, TotalTransferBytes: samples[idx]);
+            });
+
+        IoGuardResult result = await guard.WaitUntilIdleAsync(
+            () => [(4242u, "CoreSync.exe")],
+            CancellationToken.None);
+
+        Assert.Equal(IoGuardResult.Idle, result);
+        Assert.Equal(samples.Length, callIndex);
+    }
+
+    [Fact]
+    public async Task IoGuard_SustainedActivity_HitsHardDeferralCapWithTimedOut()
+    {
+        ulong bytes = 0;
+        var guard = new IoGuard(
+            timeProvider: TimeProvider.System,
+            sampleWindow: TimeSpan.FromMilliseconds(20),
+            hardDeferralCap: TimeSpan.FromMilliseconds(90),
+            sampler: _ =>
+            {
+                bytes += 500_000; // Well above 8192 B/s every window
+                return new IoReadSample(Exists: true, AccessDenied: false, TotalTransferBytes: bytes);
+            });
+
+        IoGuardResult result = await guard.WaitUntilIdleAsync(
+            () => [(4242u, "CoreSync.exe")],
+            CancellationToken.None);
+
+        Assert.Equal(IoGuardResult.TimedOut, result);
+    }
+
+    [Fact]
+    public async Task IoGuard_NewlySpawnedPidMidWindow_ResetsConsecutiveIdleCounter()
+    {
+        // Window 0 (initial): PID 4242 only.
+        // Windows 1 & 2: PID 4242 idle (consecutive = 1, 2).
+        // Window 3: new PID 5050 appears mid-window (0 delta on first sight) -> must reset consecutive to 0!
+        // Windows 4, 5, 6: both PIDs idle -> consecutive reaches 1, 2, 3 -> Idle.
+        int targetQueries = 0;
+        var guard = new IoGuard(
+            timeProvider: TimeProvider.System,
+            sampleWindow: TimeSpan.FromMilliseconds(20),
+            hardDeferralCap: TimeSpan.FromSeconds(5),
+            sampler: pid => new IoReadSample(Exists: true, AccessDenied: false, TotalTransferBytes: pid == 5050 ? 500_000UL : 1000UL));
+
+        IoGuardResult result = await guard.WaitUntilIdleAsync(
+            () =>
+            {
+                int q = targetQueries++;
+                return q < 3
+                    ? [(4242u, "CoreSync.exe")]
+                    : [(4242u, "CoreSync.exe"), (5050u, "CoreSync.exe")];
+            },
+            CancellationToken.None);
+
+        Assert.Equal(IoGuardResult.Idle, result);
+        // 1 initial query + 2 idle windows + 1 warm-up reset window + 3 post-warmup idle windows = 7 queries.
+        Assert.Equal(7, targetQueries);
+    }
+
+    [Fact]
+    public void AdobeProfileJson_DeserializesViaAotSourceGeneratorWithExpectedRules()
+    {
+        string profilePath = Path.GetFullPath(
+            Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "..", "src", "DaemonSleeper.Service", "profiles", "adobe-cc.json"));
+
+        Assert.True(File.Exists(profilePath), $"Expected profile at {profilePath}");
+        byte[] bytes = File.ReadAllBytes(profilePath);
+        SuiteProfile? profile = JsonSerializer.Deserialize(bytes, DaemonJsonContext.Default.SuiteProfile);
+
+        Assert.NotNull(profile);
+        Assert.Equal("adobe-cc", profile.Id);
+        Assert.Equal(60, profile.CooldownSeconds);
+        Assert.Equal(10, profile.TriggerExecutables.Count);
+        Assert.Equal(2, profile.ManagedServices.Count);
+        Assert.All(profile.ManagedServices, s => Assert.False(s.StartOnWake));
+        Assert.DoesNotContain(profile.ManagedServices, s => s.Name.Equals("AGSService", StringComparison.OrdinalIgnoreCase));
+        Assert.DoesNotContain(profile.ManagedServices, s => s.Name.Equals("AGMService", StringComparison.OrdinalIgnoreCase));
+        Assert.Contains(profile.ManagedProcesses, p => p.ExecutableName == "CoreSync.exe" && p.RequireIoIdle);
+    }
+
+    [Fact]
+    public void EtwProcessWatcher_DisposeIsIdempotentAndBlocksSubsequentStart()
+    {
+        var watcher = new EtwProcessWatcher();
+        watcher.Dispose();
+        watcher.Dispose();
+
+        Assert.Throws<ObjectDisposedException>(() => watcher.Start());
+    }
+}

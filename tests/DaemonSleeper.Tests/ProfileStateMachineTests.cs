@@ -1,0 +1,214 @@
+using DaemonSleeper.Core.State;
+
+namespace DaemonSleeper.Tests;
+
+public sealed class ProfileStateMachineTests
+{
+    private static readonly DateTimeOffset T0 = new(2026, 12, 23, 12, 0, 0, TimeSpan.Zero);
+
+    [Fact]
+    public void WakeFromSleeping_TransitionsToAwakeWithWakeAction()
+    {
+        var sm = new ProfileStateMachine("adobe-cc", hasIoGuardedProcesses: true);
+
+        StateTransitionResult tr = sm.OnTriggerStarted(1001, T0);
+
+        Assert.Equal(ProfileState.Sleeping, tr.PreviousState);
+        Assert.Equal(ProfileState.Awake, tr.NewState);
+        Assert.Equal(ProfileAction.WakeServices, tr.Action);
+        Assert.Equal(1, sm.ActiveTriggerCount);
+    }
+
+    [Fact]
+    public void MultipleTriggers_OnlyEnterCooldownWhenLastTriggerStops()
+    {
+        var sm = new ProfileStateMachine("adobe-cc", hasIoGuardedProcesses: true);
+        sm.OnTriggerStarted(1001, T0);
+        sm.OnTriggerStarted(1002, T0.AddSeconds(5));
+
+        StateTransitionResult firstStop = sm.OnTriggerStopped(1001, T0.AddSeconds(10));
+        Assert.Equal(ProfileState.Awake, firstStop.NewState);
+        Assert.Equal(1, sm.ActiveTriggerCount);
+
+        StateTransitionResult secondStop = sm.OnTriggerStopped(1002, T0.AddSeconds(20));
+        Assert.Equal(ProfileState.Cooldown, secondStop.NewState);
+        Assert.Equal(ProfileAction.None, secondStop.Action);
+        Assert.Equal(T0.AddSeconds(80), sm.CooldownEndsAt);
+    }
+
+    [Fact]
+    public void TriggerReopenDuringCooldown_CancelsCooldownWithoutReWakingServices()
+    {
+        var sm = new ProfileStateMachine("adobe-cc", hasIoGuardedProcesses: true);
+        sm.OnTriggerStarted(1001, T0);
+        sm.OnTriggerStopped(1001, T0.AddSeconds(10));
+        Assert.Equal(ProfileState.Cooldown, sm.State);
+
+        StateTransitionResult reopen = sm.OnTriggerStarted(1003, T0.AddSeconds(40));
+        Assert.Equal(ProfileState.Cooldown, reopen.PreviousState);
+        Assert.Equal(ProfileState.Awake, reopen.NewState);
+        Assert.Equal(ProfileAction.None, reopen.Action);
+        Assert.Null(sm.CooldownEndsAt);
+
+        // Passing original cooldown expiry must not trigger sleep.
+        StateTransitionResult tick = sm.OnTick(T0.AddSeconds(100));
+        Assert.Equal(ProfileState.Awake, tick.NewState);
+        Assert.Equal(ProfileAction.None, tick.Action);
+    }
+
+    [Fact]
+    public void CooldownExpiry_WithIoGuardedProcess_EntersSyncDeferredThenSleepsOnPass()
+    {
+        var sm = new ProfileStateMachine("adobe-cc", hasIoGuardedProcesses: true);
+        sm.OnTriggerStarted(1001, T0);
+        sm.OnTriggerStopped(1001, T0.AddSeconds(10));
+
+        // 59s elapsed -> still Cooldown
+        Assert.Equal(ProfileState.Cooldown, sm.OnTick(T0.AddSeconds(69)).NewState);
+
+        // 60s elapsed -> SyncDeferred + BeginIoGuard
+        StateTransitionResult expired = sm.OnTick(T0.AddSeconds(70));
+        Assert.Equal(ProfileState.SyncDeferred, expired.NewState);
+        Assert.Equal(ProfileAction.BeginIoGuard, expired.Action);
+
+        // IoGuard passes -> Sleeping + ExecuteSleep
+        StateTransitionResult passed = sm.OnIoGuardPassed(T0.AddSeconds(85));
+        Assert.Equal(ProfileState.Sleeping, passed.NewState);
+        Assert.Equal(ProfileAction.ExecuteSleep, passed.Action);
+    }
+
+    [Fact]
+    public void TriggerReopenDuringSyncDeferred_CancelsIoGuardAndIgnoresStaleIoPass()
+    {
+        var sm = new ProfileStateMachine("adobe-cc", hasIoGuardedProcesses: true);
+        sm.OnTriggerStarted(1001, T0);
+        sm.OnTriggerStopped(1001, T0.AddSeconds(10));
+        sm.OnTick(T0.AddSeconds(70));
+        Assert.Equal(ProfileState.SyncDeferred, sm.State);
+
+        StateTransitionResult reopen = sm.OnTriggerStarted(2002, T0.AddSeconds(75));
+        Assert.Equal(ProfileState.Awake, reopen.NewState);
+        Assert.Equal(ProfileAction.CancelIoGuard, reopen.Action);
+
+        // Stale IoGuard completion arriving late must be ignored.
+        StateTransitionResult stale = sm.OnIoGuardPassed(T0.AddSeconds(76));
+        Assert.Equal(ProfileState.Awake, stale.NewState);
+        Assert.Equal(ProfileAction.None, stale.Action);
+    }
+
+    [Fact]
+    public void SyncDeferredTimeout_TransitionsWithoutSleepAndCanWakeAgain()
+    {
+        var sm = new ProfileStateMachine("adobe-cc", hasIoGuardedProcesses: true);
+        sm.OnTriggerStarted(1001, T0);
+        sm.OnTriggerStopped(1001, T0.AddSeconds(10));
+        sm.OnTick(T0.AddSeconds(70));
+
+        StateTransitionResult timeout = sm.OnIoGuardTimedOut(T0.AddMinutes(11));
+        Assert.Equal(ProfileState.SyncDeferred, timeout.PreviousState);
+        Assert.Equal(ProfileState.SyncDeferredTimeout, timeout.NewState);
+        Assert.Equal(ProfileAction.None, timeout.Action);
+
+        // Reopening app from SyncDeferredTimeout wakes cleanly.
+        StateTransitionResult wake = sm.OnTriggerStarted(3003, T0.AddMinutes(12));
+        Assert.Equal(ProfileState.Awake, wake.NewState);
+        Assert.Equal(ProfileAction.WakeServices, wake.Action);
+    }
+
+    [Fact]
+    public void RespawnsOutsideSleeping_AreIgnoredAndNeverTripLoopBreaker()
+    {
+        var sm = new ProfileStateMachine("adobe-cc", hasIoGuardedProcesses: true);
+
+        // Awake: ignore 10 managed launches
+        sm.OnTriggerStarted(1001, T0);
+        for (int i = 0; i < 10; i++)
+        {
+            Assert.Equal(ProfileState.Awake, sm.OnManagedProcessRespawned(T0.AddSeconds(i + 1)).NewState);
+        }
+
+        // Cooldown: ignore 10 managed launches
+        sm.OnTriggerStopped(1001, T0.AddSeconds(20));
+        Assert.Equal(ProfileState.Cooldown, sm.State);
+        for (int i = 0; i < 10; i++)
+        {
+            Assert.Equal(ProfileState.Cooldown, sm.OnManagedProcessRespawned(T0.AddSeconds(21 + i)).NewState);
+        }
+
+        // SyncDeferred: ignore 10 managed launches
+        sm.OnTick(T0.AddSeconds(80));
+        Assert.Equal(ProfileState.SyncDeferred, sm.State);
+        for (int i = 0; i < 10; i++)
+        {
+            Assert.Equal(ProfileState.SyncDeferred, sm.OnManagedProcessRespawned(T0.AddSeconds(81 + i)).NewState);
+        }
+
+        Assert.Equal(ProfileState.SyncDeferred, sm.State);
+    }
+
+    [Fact]
+    public void LoopBreaker_Respawns1To3ReEnterCooldown_4thWithin10MinutesEntersLoopBroken()
+    {
+        var sm = new ProfileStateMachine("adobe-cc", hasIoGuardedProcesses: true);
+        Assert.Equal(TimeSpan.FromMinutes(10), sm.LoopBreakerWindow);
+
+        DateTimeOffset now = T0;
+
+        // Realistic 75s sleep/respawn cycles (#1, #2, #3 all within 10-minute window):
+        // Each respawn in Sleeping transitions to Cooldown -> SyncDeferred -> Sleeping.
+        for (int attempt = 1; attempt <= 3; attempt++)
+        {
+            StateTransitionResult respawn = sm.OnManagedProcessRespawned(now);
+            Assert.Equal(ProfileState.Sleeping, respawn.PreviousState);
+            Assert.Equal(ProfileState.Cooldown, respawn.NewState);
+            Assert.Equal(ProfileAction.None, respawn.Action);
+
+            now = now.AddSeconds(60);
+            StateTransitionResult tick = sm.OnTick(now);
+            Assert.Equal(ProfileState.SyncDeferred, tick.NewState);
+            Assert.Equal(ProfileAction.BeginIoGuard, tick.Action);
+
+            now = now.AddSeconds(15);
+            StateTransitionResult slept = sm.OnIoGuardPassed(now);
+            Assert.Equal(ProfileState.Sleeping, slept.NewState);
+            Assert.Equal(ProfileAction.ExecuteSleep, slept.Action);
+
+            now = now.AddSeconds(10);
+        }
+
+        // Total elapsed so far: ~255 seconds (4m15s) < 10 minutes.
+        // 4th respawn in Sleeping within 10 minutes trips LoopBroken.
+        StateTransitionResult tripped = sm.OnManagedProcessRespawned(now);
+        Assert.Equal(ProfileState.Sleeping, tripped.PreviousState);
+        Assert.Equal(ProfileState.LoopBroken, tripped.NewState);
+        Assert.Equal(ProfileAction.EnterLoopBroken, tripped.Action);
+
+        // Once LoopBroken, subsequent ticks/events do not schedule sleep.
+        Assert.Equal(ProfileState.LoopBroken, sm.OnTick(now.AddMinutes(5)).NewState);
+        Assert.Equal(ProfileState.LoopBroken, sm.OnManagedProcessRespawned(now.AddMinutes(6)).NewState);
+    }
+
+    [Fact]
+    public void LoopBreaker_RespawnsSpreadBeyond10Minutes_DoNotTripLoopBroken()
+    {
+        var sm = new ProfileStateMachine("adobe-cc", hasIoGuardedProcesses: false);
+        DateTimeOffset now = T0;
+
+        // 4 respawns spaced 4 minutes apart -> window from #1 to #4 is 12 minutes (> 10 minutes)
+        for (int i = 0; i < 4; i++)
+        {
+            StateTransitionResult respawn = sm.OnManagedProcessRespawned(now);
+            Assert.Equal(ProfileState.Cooldown, respawn.NewState);
+            Assert.Equal(ProfileAction.None, respawn.Action);
+
+            // Cooldown expires -> Sleeping
+            StateTransitionResult slept = sm.OnTick(now.AddSeconds(60));
+            Assert.Equal(ProfileState.Sleeping, slept.NewState);
+            Assert.Equal(ProfileAction.ExecuteSleep, slept.Action);
+
+            now = now.AddMinutes(4);
+        }
+
+        Assert.Equal(ProfileState.Sleeping, sm.State);
+    }
+}

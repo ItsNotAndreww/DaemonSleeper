@@ -1,0 +1,57 @@
+{
+  "id": "adobe-cc",
+  "displayName": "Adobe Creative Cloud",
+  "cooldownSeconds": 60,
+  "triggerExecutables": [
+    "Photoshop.exe",
+    "Lightroom.exe",
+    "Lightroom Classic.exe",
+    "Adobe Premiere Pro.exe",
+    "AfterFX.exe",
+    "Illustrator.exe",
+    "InDesign.exe",
+    "Acrobat.exe",
+    "Adobe Audition.exe",
+    "Adobe Media Encoder.exe"
+  ],
+  "managedServices": [
+    {
+      "name": "AdobeUpdateService",
+      "startOnWake": false
+    },
+    {
+      "name": "ARMsvc",
+      "startOnWake": false
+    }
+  ],
+  "managedProcesses": [
+    {
+      "executableName": "CCXProcess.exe",
+      "requireIoIdle": false
+    },
+    {
+      "executableName": "Adobe Desktop Service.exe",
+      "requireIoIdle": false
+    },
+    {
+      "executableName": "AdobeIPCBroker.exe",
+      "requireIoIdle": false
+    },
+    {
+      "executableName": "CCLibrary.exe",
+      "requireIoIdle": false
+    },
+    {
+      "executableName": "Creative Cloud.exe",
+      "requireIoIdle": false
+    },
+    {
+      "executableName": "Creative Cloud Helper.exe",
+      "requireIoIdle": false
+    },
+    {
+      "executableName": "CoreSync.exe",
+      "requireIoIdle": true
+    }
+  ]
+}
