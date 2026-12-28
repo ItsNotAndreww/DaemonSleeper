@@ -378,6 +378,7 @@ public sealed class ProfileStateMachine
             }
 
             _cooldownEndsAt = null;
+            _respawnTimestamps.Clear();
             _ramSavedBytes = 0;
             _state = ProfileState.SyncDeferred;
             return true;
@@ -404,6 +405,7 @@ public sealed class ProfileStateMachine
             }
 
             _cooldownEndsAt = null;
+            _respawnTimestamps.Clear();
             _ramSavedBytes = 0;
             _state = ProfileState.Sleeping;
             return true;

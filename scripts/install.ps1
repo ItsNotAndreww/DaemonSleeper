@@ -14,6 +14,7 @@ $ServiceDisplayName = 'DaemonSleeper'
 $ServiceDescription = 'Sleeps idle background services and helper processes for desktop suites and game launchers on demand.'
 $RunRegistryPath = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Run'
 $RunValueName = 'DaemonSleeper'
+$StartMenuShortcutPath = Join-Path -Path $env:ProgramData -ChildPath 'Microsoft\Windows\Start Menu\Programs\DaemonSleeper.lnk'
 
 function Invoke-NativeCommand {
     param(
@@ -323,6 +324,26 @@ if ($failureFlagResult.ExitCode -ne 0) {
 Write-Host ("Registering tray startup under '{0}'..." -f $RunRegistryPath)
 $quotedTrayCommand = '"{0}"' -f $targetTrayExe
 New-ItemProperty -Path $RunRegistryPath -Name $RunValueName -Value $quotedTrayCommand -PropertyType String -Force | Out-Null
+
+# 4b. Create All Users Start Menu shortcut pointing to DaemonSleeper.UI.exe.
+Write-Host ("Creating Start Menu shortcut at '{0}'..." -f $StartMenuShortcutPath)
+$wshShell = New-Object -ComObject WScript.Shell
+try {
+    $shortcut = $wshShell.CreateShortcut($StartMenuShortcutPath)
+    try {
+        $shortcut.TargetPath = $targetUiExe
+        $shortcut.WorkingDirectory = $targetDir
+        $shortcut.IconLocation = ('{0},0' -f $targetUiExe)
+        $shortcut.Description = 'DaemonSleeper Status Window'
+        $shortcut.Save()
+    }
+    finally {
+        $null = [System.Runtime.InteropServices.Marshal]::FinalReleaseComObject($shortcut)
+    }
+}
+finally {
+    $null = [System.Runtime.InteropServices.Marshal]::FinalReleaseComObject($wshShell)
+}
 
 # 5. Start service and verify it reaches Running state.
 Write-Host ("Starting Windows service '{0}'..." -f $ServiceName)

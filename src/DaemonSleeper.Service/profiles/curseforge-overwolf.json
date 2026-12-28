@@ -2,7 +2,7 @@
   "id": "curseforge-overwolf",
   "displayName": "CurseForge / Overwolf",
   "defaultEnabled": false,
-  "cooldownSeconds": 60,
+  "cooldownSeconds": 15,
   "uiWarning": "Terminates lingering Overwolf and Chromium ad helpers after closing CurseForge; leave OFF if you rely on Outplayed auto-clipping or in-game overlays.",
   "detectServices": [
     "OverwolfUpdater"
@@ -23,7 +23,7 @@
   "managedProcesses": [
     {
       "executableName": "Overwolf.exe",
-      "requireIoIdle": true
+      "requireIoIdle": false
     },
     {
       "executableName": "OverwolfBrowser.exe",

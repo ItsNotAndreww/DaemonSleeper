@@ -13,6 +13,7 @@ $ServiceName = 'DaemonSleeper'
 $EtwSessionName = 'DaemonSleeper-ProcMon'
 $RunRegistryPath = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Run'
 $RunValueName = 'DaemonSleeper'
+$StartMenuShortcutPath = Join-Path -Path $env:ProgramData -ChildPath 'Microsoft\Windows\Start Menu\Programs\DaemonSleeper.lnk'
 $ProgramDataDir = Join-Path -Path $env:ProgramData -ChildPath 'DaemonSleeper'
 $BaselinePath = Join-Path -Path $ProgramDataDir -ChildPath 'baseline.json'
 
@@ -229,13 +230,18 @@ if ($null -ne (Get-Service -Name $ServiceName -ErrorAction SilentlyContinue)) {
     }
 }
 
-# 5. Remove HKLM\...\Run startup entry.
+# 5. Remove HKLM\...\Run startup entry and Start Menu shortcut.
 if (Test-Path -LiteralPath $RunRegistryPath) {
     $existingRun = Get-ItemProperty -LiteralPath $RunRegistryPath -Name $RunValueName -ErrorAction SilentlyContinue
     if ($null -ne $existingRun) {
         Write-Host ("Removing '{0}' from '{1}'..." -f $RunValueName, $RunRegistryPath)
         Remove-ItemProperty -LiteralPath $RunRegistryPath -Name $RunValueName -ErrorAction Stop
     }
+}
+
+if (Test-Path -LiteralPath $StartMenuShortcutPath -PathType Leaf) {
+    Write-Host ("Removing Start Menu shortcut '{0}'..." -f $StartMenuShortcutPath)
+    Remove-Item -LiteralPath $StartMenuShortcutPath -Force
 }
 
 # 6. Verify no lingering DaemonSleeper-ProcMon ETW session remains.

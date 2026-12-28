@@ -44,9 +44,18 @@ DaemonSleeper runs strictly in user mode with zero kernel drivers and zero perma
 
 ## Quick Start
 
-Release archives are zero-dependency for Windows 10 and Windows 11 (x64) and don't require an installed .NET runtime.
+Both release downloads are zero-dependency for Windows 10 and Windows 11 (x64) and don't require an installed .NET runtime.
 
-> **Note on unsigned binaries:** Release builds aren't signed with a paid EV code-signing certificate, so Windows SmartScreen may show an "Unknown publisher" warning on first run. You can verify the archive hash against `SHA256SUMS.txt` or build every binary from source below.
+> **Note on unsigned binaries:** Release builds aren't signed with a paid EV code-signing certificate, so Windows SmartScreen may show an "Unknown publisher" warning on first run for either the installer or portable archive. You can verify both downloads against `SHA256SUMS.txt` or build every binary from source below.
+
+### Option 1: Windows Installer (Recommended)
+
+1. Download and run `DaemonSleeper-Setup-v1.0.0.exe` (verify against `SHA256SUMS.txt` if desired).
+2. Follow the setup wizard. It installs the `DaemonSleeper` Windows service (`delayed-auto` with bounded crash recovery), registers `DaemonSleeper.Tray.exe` under `HKLM\...\Run`, adds a Start Menu shortcut, and launches the tray host de-elevated.
+
+Re-running the installer cleanly stops running processes and performs an in-place upgrade. To uninstall and automatically restore all managed services back to their original startup modes, use **Windows Settings -> Apps -> Installed apps -> DaemonSleeper**.
+
+### Option 2: Portable ZIP (PowerShell)
 
 1. Download and extract `DaemonSleeper-v1.0.0-win-x64.zip` (verify against `SHA256SUMS.txt` if desired).
 2. Open PowerShell as Administrator in the extracted folder and run:
@@ -55,7 +64,7 @@ Release archives are zero-dependency for Windows 10 and Windows 11 (x64) and don
 powershell -ExecutionPolicy Bypass -File .\install.ps1
 ```
 
-`install.ps1` copies `DaemonSleeper.Service.exe`, `DaemonSleeper.Tray.exe`, `DaemonSleeper.UI.exe`, and `profiles\` to `C:\Program Files\DaemonSleeper`, creates or updates the `DaemonSleeper` Windows service (`delayed-auto` with bounded crash recovery), registers `DaemonSleeper.Tray.exe` under `HKLM\...\Run`, starts the service, and launches the tray host de-elevated via `explorer.exe`. Re-running `install.ps1` cleanly stops existing processes and performs an in-place upgrade.
+`install.ps1` copies `DaemonSleeper.Service.exe`, `DaemonSleeper.Tray.exe`, `DaemonSleeper.UI.exe`, and `profiles\` to `C:\Program Files\DaemonSleeper`, sets up the Windows service, creates a Start Menu shortcut, registers tray autostart, and launches the tray host de-elevated via `explorer.exe`.
 
 To uninstall and restore all managed services back to their original startup modes:
 

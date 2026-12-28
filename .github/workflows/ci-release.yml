@@ -84,16 +84,31 @@ jobs:
         shell: pwsh
         run: dotnet publish src/DaemonSleeper.UI/DaemonSleeper.UI.csproj -c Release -r win-x64 -warnaserror
 
-      - name: Stage release bundle and checksums
+      - name: Resolve release version metadata
+        id: meta
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
           $tag = $env:GITHUB_REF_NAME
-          if ([string]::IsNullOrWhiteSpace($tag) -or $tag -notmatch '^v[0-9A-Za-z._-]+$') {
+          if ([string]::IsNullOrWhiteSpace($tag) -or $tag -notmatch '^v([0-9A-Za-z._-]+)$') {
             throw "Unexpected release tag name: '$tag'"
           }
+          $version = $Matches[1]
+          "tag=$tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "version=$version" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          Write-Host "Release tag=$tag version=$version"
 
-          $stageDir = Join-Path -Path $pwd -ChildPath 'dist/stage'
+      - name: Stage release files, compile installer, and write checksums
+        shell: pwsh
+        env:
+          RELEASE_VERSION: ${{ steps.meta.outputs.version }}
+          RELEASE_TAG: ${{ steps.meta.outputs.tag }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $version = $env:RELEASE_VERSION
+          $tag = $env:RELEASE_TAG
+
+          $stageDir = Join-Path -Path $pwd -ChildPath 'dist\stage'
           $distDir = Join-Path -Path $pwd -ChildPath 'dist'
           $profilesStageDir = Join-Path -Path $stageDir -ChildPath 'profiles'
 
@@ -117,24 +132,67 @@ jobs:
             throw "Expected at least 9 staged profile JSON files, found $profileCount."
           }
 
+          # 1. Portable ZIP bundle
           $zipName = "DaemonSleeper-$tag-win-x64.zip"
           $zipPath = Join-Path -Path $distDir -ChildPath $zipName
           if (Test-Path -LiteralPath $zipPath) {
             Remove-Item -LiteralPath $zipPath -Force
           }
-
           Compress-Archive -Path (Join-Path $stageDir '*') -DestinationPath $zipPath -CompressionLevel Optimal
 
-          $hash = (Get-FileHash -LiteralPath $zipPath -Algorithm SHA256).Hash.ToLowerInvariant()
-          $checksumPath = Join-Path -Path $distDir -ChildPath 'SHA256SUMS.txt'
-          [System.IO.File]::WriteAllText($checksumPath, ("{0}  {1}`n" -f $hash, $zipName), [System.Text.Encoding]::ASCII)
+          # 2. Native Inno Setup installer (.exe)
+          $isccCandidates = @(
+            'C:\Program Files (x86)\Inno Setup 6\ISCC.exe',
+            'C:\Program Files\Inno Setup 6\ISCC.exe',
+            (Join-Path -Path $env:LOCALAPPDATA -ChildPath 'Programs\Inno Setup 6\ISCC.exe')
+          )
+          $iscc = $isccCandidates | Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } | Select-Object -First 1
+          if (-not $iscc) {
+            $cmd = Get-Command 'ISCC.exe' -ErrorAction SilentlyContinue
+            if ($cmd) { $iscc = $cmd.Source }
+          }
+          if (-not $iscc) {
+            Write-Host 'ISCC.exe not preinstalled; installing Inno Setup via Chocolatey...'
+            choco install innosetup -y --no-progress
+            if ($LASTEXITCODE -ne 0) {
+              throw "Failed to install Inno Setup via Chocolatey (exit $LASTEXITCODE)."
+            }
+            $iscc = $isccCandidates | Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } | Select-Object -First 1
+            if (-not $iscc) {
+              $cmd = Get-Command 'ISCC.exe' -ErrorAction SilentlyContinue
+              if ($cmd) { $iscc = $cmd.Source }
+            }
+          }
+          if (-not $iscc) {
+            throw 'Could not locate ISCC.exe to compile installer/DaemonSleeper.iss.'
+          }
 
-          Write-Host "Packaged $zipName ($hash)"
+          Write-Host "Compiling installer with $iscc..."
+          & $iscc "/DAppVersion=$version" "/DStagingDir=$stageDir" "/DOutputDir=$distDir" 'installer\DaemonSleeper.iss'
+          if ($LASTEXITCODE -ne 0) {
+            throw "ISCC.exe failed with exit code $LASTEXITCODE."
+          }
+
+          $setupName = "DaemonSleeper-Setup-v$version.exe"
+          $setupPath = Join-Path -Path $distDir -ChildPath $setupName
+          if (-not (Test-Path -LiteralPath $setupPath -PathType Leaf)) {
+            throw "Expected compiled installer not found at '$setupPath'."
+          }
+
+          # 3. LF-only ASCII SHA256SUMS.txt covering both release downloads
+          $setupHash = (Get-FileHash -LiteralPath $setupPath -Algorithm SHA256).Hash.ToLowerInvariant()
+          $zipHash = (Get-FileHash -LiteralPath $zipPath -Algorithm SHA256).Hash.ToLowerInvariant()
+          $checksumContent = ("{0}  {1}`n{2}  {3}`n" -f $setupHash, $setupName, $zipHash, $zipName)
+          $checksumPath = Join-Path -Path $distDir -ChildPath 'SHA256SUMS.txt'
+          [System.IO.File]::WriteAllText($checksumPath, $checksumContent, [System.Text.Encoding]::ASCII)
+
+          Write-Host "Packaged $setupName ($setupHash) and $zipName ($zipHash)"
 
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
           generate_release_notes: true
           files: |
-            dist/DaemonSleeper-${{ github.ref_name }}-win-x64.zip
+            dist/DaemonSleeper-Setup-v${{ steps.meta.outputs.version }}.exe
+            dist/DaemonSleeper-v${{ steps.meta.outputs.version }}-win-x64.zip
             dist/SHA256SUMS.txt

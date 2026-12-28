@@ -73,7 +73,8 @@ public sealed class Phase3EngineAndProfilesTests : IDisposable
             Assert.True(seenIds.Add(profile.Id), $"Duplicate profile id '{profile.Id}' in '{fileName}'.");
             Assert.False(string.IsNullOrWhiteSpace(profile.DisplayName), $"Missing displayName in '{fileName}'.");
             Assert.False(string.IsNullOrWhiteSpace(profile.UiWarning), $"Missing uiWarning in '{fileName}'.");
-            Assert.True(profile.CooldownSeconds >= 60, $"Profile '{profile.Id}' cooldown must be >= 60s.");
+            int minCooldown = profile.Id.Equals("curseforge-overwolf", StringComparison.OrdinalIgnoreCase) ? 15 : 60;
+            Assert.True(profile.CooldownSeconds >= minCooldown, $"Profile '{profile.Id}' cooldown must be >= {minCooldown}s.");
             Assert.NotEmpty(profile.TriggerProcesses);
             Assert.NotEmpty(profile.ManagedServices);
             Assert.NotEmpty(profile.ManagedProcesses);
@@ -180,13 +181,15 @@ public sealed class Phase3EngineAndProfilesTests : IDisposable
             adobe.ManagedProcesses.Select(p => p.ExecutableName).ToArray());
         Assert.Equal(@"\Adobe\", adobe.ManagedProcesses[^1].PathContains);
 
-        // CurseForge / Overwolf: defaultEnabled MUST be false, parent Overwolf.exe first
+        // CurseForge / Overwolf: defaultEnabled MUST be false, parent Overwolf.exe first,
+        // 15s cooldown, and requireIoIdle=false (no cloud save sync; ad helpers constantly emit >8 KB/s I/O).
         SuiteProfile curseforge = Load("curseforge-overwolf.json");
         Assert.False(curseforge.DefaultEnabled);
+        Assert.Equal(15, curseforge.CooldownSeconds);
         Assert.Equal(
             ["Overwolf.exe", "OverwolfBrowser.exe", "OverwolfHelper.exe", "OverwolfLauncher.exe"],
             curseforge.ManagedProcesses.Select(p => p.ExecutableName).ToArray());
-        Assert.True(curseforge.ManagedProcesses[0].RequireIoIdle);
+        Assert.All(curseforge.ManagedProcesses, p => Assert.False(p.RequireIoIdle));
 
         // Battle.net: Agent.exe pathContains "\Battle.net\Agent\"
         SuiteProfile bnet = Load("battle-net.json");
@@ -1044,6 +1047,215 @@ public sealed class Phase3EngineAndProfilesTests : IDisposable
         Assert.Equal("Disabled", Assert.Single(restoreResp.Status!.Profiles, p => p.Id == "installed-app").State);
         Assert.Equal(0UL, Assert.Single(restoreResp.Status.Profiles, p => p.Id == "installed-app").RamSavedBytes);
         Assert.Equal(0UL, restoreResp.Status.TotalRamSavedBytes);
+    }
+
+    [Fact]
+    public void UiDisplayHelpers_MapsWireStatesToClearUserFacingLabelsAndSubtexts()
+    {
+        static ProfileStatusDto Make(string state, bool enabled = true, bool installed = true, int cooldown = 0, ulong ram = 0) => new()
+        {
+            Id = "test",
+            DisplayName = "Test App",
+            Enabled = enabled,
+            IsInstalled = installed,
+            State = state,
+            CooldownRemainingSeconds = cooldown,
+            RamSavedBytes = ram
+        };
+
+        Assert.Equal("Sleeping in 15s", UiDisplayHelpers.FormatProfileState(Make("Cooldown", cooldown: 15)));
+        Assert.Equal("Waiting for I/O...", UiDisplayHelpers.FormatProfileState(Make("SyncDeferred")));
+        Assert.Equal("App still busy", UiDisplayHelpers.FormatProfileSubtext(Make("SyncDeferred")));
+        Assert.Equal("Skipped (busy >10m)", UiDisplayHelpers.FormatProfileState(Make("SyncDeferredTimeout")));
+        Assert.Equal("Paused (respawn loop)", UiDisplayHelpers.FormatProfileState(Make("LoopBroken")));
+        Assert.Equal("Active", UiDisplayHelpers.FormatProfileState(Make("Awake")));
+        Assert.Equal("Active", UiDisplayHelpers.FormatProfileState(Make("Active")));
+        Assert.Equal("Sleeping", UiDisplayHelpers.FormatProfileState(Make("Sleeping")));
+        Assert.Equal("Disabled", UiDisplayHelpers.FormatProfileState(Make("Disabled", enabled: false)));
+
+        Assert.Equal("128.0 MB saved", UiDisplayHelpers.FormatProfileSubtext(Make("Sleeping", ram: 128UL * 1024 * 1024)));
+        Assert.Equal("0.0 MB saved", UiDisplayHelpers.FormatProfileSubtext(Make("Sleeping", ram: 0)));
+        Assert.Equal("Not Installed", UiDisplayHelpers.FormatProfileSubtext(Make("Sleeping", installed: false)));
+    }
+
+    [Fact]
+    public async Task SleeperWorker_ManualSleep_SkipsCooldownImmediately_AndRejectsActiveTriggerClearly()
+    {
+        string profilesDir = Path.Combine(_tempDir, "profiles_manual");
+        Directory.CreateDirectory(profilesDir);
+
+        File.WriteAllText(
+            Path.Combine(profilesDir, "suite-a.json"),
+            """
+            {
+              "id": "suite-a",
+              "displayName": "Suite Alpha",
+              "defaultEnabled": true,
+              "cooldownSeconds": 60,
+              "uiWarning": "Test profile.",
+              "detectServices": ["AlphaSvc"],
+              "detectPaths": [],
+              "triggerProcesses": ["AlphaMain.exe"],
+              "managedServices": [{ "name": "AlphaSvc", "startOnWake": true }],
+              "managedProcesses": [{ "executableName": "AlphaHelper.exe", "requireIoIdle": false }]
+            }
+            """);
+
+        var events = new List<string>();
+        var fakeScm = new FakeServiceControlManager(events);
+        fakeScm.Services["AlphaSvc"] = new ServiceConfigInfo(
+            ServiceOperationStatus.Success,
+            ServiceStartMode.Automatic,
+            DelayedAutostart: false,
+            CurrentState: ServiceControlManager.ServiceRunning);
+
+        var runningProcesses = new Dictionary<uint, string>
+        {
+            [501] = "AlphaHelper.exe"
+        };
+
+        var baselineStore = new BaselineStore(_baselinePath);
+        var settingsStore = new SettingsStore(Path.Combine(_tempDir, "settings_manual.json"));
+        using var etw = new EtwProcessWatcher();
+        using var lifetime = new FakeHostApplicationLifetime();
+
+        using var worker = new SleeperWorker(
+            new SleeperOptions(DryRun: false, ConsoleMode: true, ProfilesDirectory: profilesDir),
+            baselineStore,
+            settingsStore,
+            fakeScm,
+            new IoGuard(),
+            etw,
+            lifetime,
+            Microsoft.Extensions.Logging.Abstractions.NullLogger<SleeperWorker>.Instance,
+            getRunningProcesses: () => new Dictionary<uint, string>(runningProcesses),
+            terminateProcess: (pid, exe, _) =>
+            {
+                events.Add($"KILL:{exe}:{pid}");
+                return new ProcessTerminationOutcome(Terminated: true, FreedBytes: 96UL * 1024 * 1024);
+            });
+
+        worker.LoadProfiles();
+        worker.InitializeProfilesFromSnapshot(runningProcesses);
+
+        // Profile starts in 60s Cooldown because AlphaHelper.exe is running with no trigger.
+        ProfileStatusDto beforeManual = Assert.Single(worker.GetStatusSnapshot().Profiles);
+        Assert.Equal("Cooldown", beforeManual.State);
+        Assert.True(beforeManual.CooldownRemainingSeconds > 0);
+
+        // Manual sleep MUST bypass the 60s cooldown and execute immediately before returning.
+        IpcResponse manualResp = await worker.ManualSleepAsync("suite-a", CancellationToken.None);
+        Assert.True(manualResp.Ok);
+        Assert.NotNull(manualResp.Status);
+        ProfileStatusDto afterManual = Assert.Single(manualResp.Status.Profiles);
+        Assert.Equal("Sleeping", afterManual.State);
+        Assert.Equal(0, afterManual.CooldownRemainingSeconds);
+        Assert.Equal(96UL * 1024 * 1024, afterManual.RamSavedBytes);
+        Assert.Contains("STOP:AlphaSvc", events);
+        Assert.Contains("KILL:AlphaHelper.exe:501", events);
+
+        // When trigger process is running, manual sleep MUST refuse clearly and never kill the trigger.
+        runningProcesses[601] = "AlphaMain.exe";
+        worker.OnProcessStarted(601, "AlphaMain.exe");
+        events.Clear();
+
+        IpcResponse blockedResp = await worker.ManualSleepAsync("suite-a", CancellationToken.None);
+        Assert.False(blockedResp.Ok);
+        Assert.Equal("Close Suite Alpha first before sleeping.", blockedResp.Error);
+        Assert.Empty(events);
+        Assert.Equal("Awake", Assert.Single(blockedResp.Status!.Profiles).State);
+    }
+
+    [Fact]
+    public async Task SleeperWorker_ManualSleep_RespectsIoGuardOnlyWhenGuardedProcessIsRunning()
+    {
+        string profilesDir = Path.Combine(_tempDir, "profiles_ioguard_manual");
+        Directory.CreateDirectory(profilesDir);
+
+        File.WriteAllText(
+            Path.Combine(profilesDir, "suite-io.json"),
+            """
+            {
+              "id": "suite-io",
+              "displayName": "Suite IO",
+              "defaultEnabled": true,
+              "cooldownSeconds": 60,
+              "uiWarning": "Test IO-guarded profile.",
+              "detectServices": ["IoSvc"],
+              "detectPaths": [],
+              "triggerProcesses": ["IoMain.exe"],
+              "managedServices": [{ "name": "IoSvc", "startOnWake": true }],
+              "managedProcesses": [
+                { "executableName": "IoSync.exe", "requireIoIdle": true },
+                { "executableName": "IoHelper.exe", "requireIoIdle": false }
+              ]
+            }
+            """);
+
+        var events = new List<string>();
+        var fakeScm = new FakeServiceControlManager(events);
+        fakeScm.Services["IoSvc"] = new ServiceConfigInfo(
+            ServiceOperationStatus.Success,
+            ServiceStartMode.Automatic,
+            DelayedAutostart: false,
+            CurrentState: ServiceControlManager.ServiceRunning);
+
+        // Start with only non-guarded IoHelper.exe running (IoSync.exe NOT running).
+        var runningProcesses = new Dictionary<uint, string>
+        {
+            [701] = "IoHelper.exe"
+        };
+
+        var baselineStore = new BaselineStore(_baselinePath);
+        var settingsStore = new SettingsStore(Path.Combine(_tempDir, "settings_ioguard_manual.json"));
+        using var etw = new EtwProcessWatcher();
+        using var lifetime = new FakeHostApplicationLifetime();
+
+        // IoGuard sampler reports active I/O if IoSync.exe is running so SyncDeferred stays observable briefly.
+        ulong ioBytes = 0;
+        var ioGuard = new IoGuard(
+            timeProvider: TimeProvider.System,
+            sampleWindow: TimeSpan.FromMilliseconds(200),
+            hardDeferralCap: TimeSpan.FromSeconds(5),
+            sampler: _ =>
+            {
+                ioBytes += 500_000;
+                return new IoReadSample(Exists: true, AccessDenied: false, TotalTransferBytes: ioBytes);
+            });
+
+        using var worker = new SleeperWorker(
+            new SleeperOptions(DryRun: false, ConsoleMode: true, ProfilesDirectory: profilesDir),
+            baselineStore,
+            settingsStore,
+            fakeScm,
+            ioGuard,
+            etw,
+            lifetime,
+            Microsoft.Extensions.Logging.Abstractions.NullLogger<SleeperWorker>.Instance,
+            getRunningProcesses: () => new Dictionary<uint, string>(runningProcesses),
+            terminateProcess: (pid, exe, _) =>
+            {
+                events.Add($"KILL:{exe}:{pid}");
+                return new ProcessTerminationOutcome(Terminated: true, FreedBytes: 32UL * 1024 * 1024);
+            });
+
+        worker.LoadProfiles();
+        worker.InitializeProfilesFromSnapshot(runningProcesses);
+
+        // 1. IoSync.exe absent -> ManualSleep skips IoGuard and sleeps immediately!
+        IpcResponse immediateResp = await worker.ManualSleepAsync("suite-io", CancellationToken.None);
+        Assert.True(immediateResp.Ok);
+        Assert.Equal("Sleeping", Assert.Single(immediateResp.Status!.Profiles).State);
+        Assert.Equal(32UL * 1024 * 1024, Assert.Single(immediateResp.Status.Profiles).RamSavedBytes);
+        Assert.Contains("KILL:IoHelper.exe:701", events);
+
+        // 2. IoSync.exe running -> ManualSleep skips cooldown and enters SyncDeferred (IoGuard)!
+        runningProcesses[702] = "IoSync.exe";
+        IpcResponse deferredResp = await worker.ManualSleepAsync("suite-io", CancellationToken.None);
+        Assert.True(deferredResp.Ok);
+        Assert.Equal("SyncDeferred", Assert.Single(deferredResp.Status!.Profiles).State);
+
+        await worker.DrainProfilesAsync(cancelFirst: true, TimeSpan.FromSeconds(3));
     }
 
     private sealed class FakeHostApplicationLifetime : Microsoft.Extensions.Hosting.IHostApplicationLifetime, IDisposable

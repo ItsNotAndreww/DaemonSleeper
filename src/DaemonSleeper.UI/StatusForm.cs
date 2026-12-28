@@ -1282,7 +1282,7 @@ internal sealed class StatusForm : Form
     private sealed class ProfileRowControl : Panel
     {
         private const int BaseLeftToggleAreaWidth = 50;
-        private const int BaseRightMetricsWidth = 136;
+        private const int BaseRightMetricsWidth = 164;
         private const int BaseMiddleRightGap = 12;
         private const int BaseHorizontalPadding = 11;
         private const int BaseVerticalPadding = 6;
@@ -1493,10 +1493,13 @@ internal sealed class StatusForm : Form
                 stateColor,
                 TextFormatFlags.Right | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
 
-            string ramText = _profile.RamSavedBytes > 0
-                ? $"{UiDisplayHelpers.FormatMegabytes(_profile.RamSavedBytes)} saved"
-                : (_profile.IsInstalled ? $"{UiDisplayHelpers.FormatMegabytes(0)} saved" : "Not Installed");
-            Color ramColor = _profile.RamSavedBytes > 0 ? AccentGreen : TextMuted;
+            string ramText = UiDisplayHelpers.FormatProfileSubtext(_profile);
+            bool isSyncDeferred = _profile.IsInstalled &&
+                                  _profile.Enabled &&
+                                  _profile.State.Equals("SyncDeferred", StringComparison.OrdinalIgnoreCase);
+            Color ramColor = _profile.RamSavedBytes > 0 && !isSyncDeferred
+                ? AccentGreen
+                : (isSyncDeferred ? TextSecondary : TextMuted);
 
             var ramRect = new Rectangle(rightX, rightTop + stateHeight + rightGap, rightMetricsWidth, ramHeight);
             TextRenderer.DrawText(
@@ -1557,7 +1560,8 @@ internal sealed class StatusForm : Form
                 return AccentAmber;
             }
 
-            if (profile.State.Equals("Awake", StringComparison.OrdinalIgnoreCase))
+            if (profile.State.Equals("Awake", StringComparison.OrdinalIgnoreCase) ||
+                profile.State.Equals("Active", StringComparison.OrdinalIgnoreCase))
             {
                 return AccentBlue;
             }

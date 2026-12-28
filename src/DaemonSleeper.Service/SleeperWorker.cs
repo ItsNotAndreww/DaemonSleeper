@@ -398,50 +398,60 @@ public sealed partial class SleeperWorker : BackgroundService, ISleeperControlle
                 return new IpcResponse
                 {
                     Ok = false,
-                    Error = $"Cannot sleep '{runtime.Profile.DisplayName}' while trigger app is running.",
+                    Error = $"Close {runtime.Profile.DisplayName} first before sleeping.",
                     Status = GetStatusSnapshot()
                 };
             }
 
-            runtime.CancelAll();
+            runtime.CancelIoGuard();
+            runtime.CancelSleep();
 
-            if (runtime.HasIoGuardedProcesses)
+            bool hasRunningIoGuarded = runtime.HasIoGuardedProcesses && GetMatchingIoGuardedProcesses(runtime).Count > 0;
+            if (hasRunningIoGuarded)
             {
                 if (!runtime.StateMachine.TryForceSyncDeferred())
                 {
                     return new IpcResponse
                     {
                         Ok = false,
-                        Error = $"Cannot sleep '{runtime.Profile.DisplayName}' while trigger app is running.",
+                        Error = $"Close {runtime.Profile.DisplayName} first before sleeping.",
                         Status = GetStatusSnapshot()
                     };
                 }
 
+                runtime.CancelWake();
                 StartIoGuard(runtime, _hostLifetime.ApplicationStopping, isManual: true);
-                _logger.LogInformation("Profile '{Id}' manual sleep deferred to IoGuard via IPC.", runtime.Profile.Id);
+                _logger.LogInformation("Profile '{Id}' manual sleep skipped cooldown and entered IoGuard via IPC.", runtime.Profile.Id);
+                return new IpcResponse { Ok = true, Status = GetStatusSnapshot() };
             }
-            else
-            {
-                if (!runtime.StateMachine.TryForceSleeping())
-                {
-                    return new IpcResponse
-                    {
-                        Ok = false,
-                        Error = $"Cannot sleep '{runtime.Profile.DisplayName}' while trigger app is running.",
-                        Status = GetStatusSnapshot()
-                    };
-                }
 
-                ScheduleSleepPass(runtime, _hostLifetime.ApplicationStopping, isManual: true);
-                _logger.LogInformation("Profile '{Id}' manual sleep scheduled via IPC.", runtime.Profile.Id);
+            if (!runtime.StateMachine.TryForceSleeping())
+            {
+                return new IpcResponse
+                {
+                    Ok = false,
+                    Error = $"Close {runtime.Profile.DisplayName} first before sleeping.",
+                    Status = GetStatusSnapshot()
+                };
             }
+
+            runtime.CancelWake();
+            CancellationTokenSource sleepCts = runtime.ResetSleepTokenSource(
+                _hostLifetime.ApplicationStopping,
+                cancellationToken);
+            runtime.BeginSleepPass();
+            (bool ok, string? error) = await ExecuteSleepCoreAsync(runtime, sleepCts, isManual: true).ConfigureAwait(false);
+            if (ok)
+            {
+                _logger.LogInformation("Profile '{Id}' manual sleep executed immediately via IPC.", runtime.Profile.Id);
+            }
+
+            return new IpcResponse { Ok = ok, Error = error, Status = GetStatusSnapshot() };
         }
         finally
         {
             runtime.ActionGate.Release();
         }
-
-        return new IpcResponse { Ok = true, Status = GetStatusSnapshot() };
     }
 
     public async Task<IpcResponse> RestoreAllInPlaceAsync(CancellationToken cancellationToken)
@@ -1145,13 +1155,42 @@ public sealed partial class SleeperWorker : BackgroundService, ISleeperControlle
     {
         CancellationToken ct = sleepCts.Token;
         bool gateAcquired = false;
-        bool completedCleanly = false;
-        SleepExecutionResult sleepResult = default;
+        bool coreStarted = false;
         try
         {
             await runtime.ActionGate.WaitAsync(ct).ConfigureAwait(false);
             gateAcquired = true;
+            coreStarted = true;
+            _ = await ExecuteSleepCoreAsync(runtime, sleepCts, isManual).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            _logger.LogInformation("Sleep pass cancelled for profile '{Id}' (trigger woke or stopping).", runtime.Profile.Id);
+        }
+        finally
+        {
+            if (!coreStarted)
+            {
+                runtime.StateMachine.ClearRamSavedBytes();
+                runtime.EndSleepPass();
+                runtime.ReleaseSleepTokenSource(sleepCts);
+            }
 
+            if (gateAcquired)
+            {
+                runtime.ActionGate.Release();
+            }
+        }
+    }
+
+    private async Task<(bool Ok, string? Error)> ExecuteSleepCoreAsync(ProfileRuntime runtime, CancellationTokenSource sleepCts, bool isManual)
+    {
+        CancellationToken ct = sleepCts.Token;
+        bool completedCleanly = false;
+        string? error = null;
+        SleepExecutionResult sleepResult = default;
+        try
+        {
             bool isInstalled = isManual || GetIsInstalled(runtime, DateTimeOffset.UtcNow);
             sleepResult = await SleepExecutor.ExecuteAsync(
                 profile: runtime.Profile,
@@ -1172,10 +1211,12 @@ public sealed partial class SleeperWorker : BackgroundService, ISleeperControlle
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
+            error = "Sleep cancelled.";
             _logger.LogInformation("Sleep pass cancelled for profile '{Id}' (trigger woke or stopping).", runtime.Profile.Id);
         }
         catch (Exception ex)
         {
+            error = $"Error sleeping profile '{runtime.Profile.DisplayName}'.";
             _logger.LogError(ex, "Error during ExecuteSleep for profile '{Id}'.", runtime.Profile.Id);
         }
         finally
@@ -1190,13 +1231,20 @@ public sealed partial class SleeperWorker : BackgroundService, ISleeperControlle
             }
 
             runtime.EndSleepPass();
-            if (gateAcquired)
-            {
-                runtime.ActionGate.Release();
-            }
-
             runtime.ReleaseSleepTokenSource(sleepCts);
         }
+
+        if (error is not null)
+        {
+            return (false, error);
+        }
+
+        if (!completedCleanly || !runtime.IsEnabled || runtime.StateMachine.State != ProfileState.Sleeping)
+        {
+            return (false, "Sleep cancelled.");
+        }
+
+        return (true, null);
     }
 
     private static bool TryTerminateWhitelistedProcess(
@@ -1474,10 +1522,14 @@ public sealed partial class SleeperWorker : BackgroundService, ISleeperControlle
             cts.Dispose();
         }
 
-        public CancellationTokenSource ResetSleepTokenSource(CancellationToken stoppingToken)
+        public CancellationTokenSource ResetSleepTokenSource(
+            CancellationToken stoppingToken,
+            CancellationToken extraToken = default)
         {
             CancellationTokenSource? previous;
-            CancellationTokenSource next = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken);
+            CancellationTokenSource next = extraToken.CanBeCanceled
+                ? CancellationTokenSource.CreateLinkedTokenSource(stoppingToken, extraToken)
+                : CancellationTokenSource.CreateLinkedTokenSource(stoppingToken);
             lock (_ctsGate)
             {
                 previous = _sleepCts;
