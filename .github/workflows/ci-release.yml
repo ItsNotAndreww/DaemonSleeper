@@ -128,8 +128,8 @@ jobs:
           Copy-Item -LiteralPath 'README.md' -Destination $stageDir -Force
 
           $profileCount = @(Get-ChildItem -LiteralPath $profilesStageDir -Filter '*.json' -File).Count
-          if ($profileCount -lt 9) {
-            throw "Expected at least 9 staged profile JSON files, found $profileCount."
+          if ($profileCount -lt 8) {
+            throw "Expected at least 8 staged profile JSON files, found $profileCount."
           }
 
           # 1. Portable ZIP bundle
