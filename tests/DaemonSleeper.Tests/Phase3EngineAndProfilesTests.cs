@@ -992,6 +992,54 @@ public sealed class Phase3EngineAndProfilesTests : IDisposable
     }
 
     [Fact]
+    public async Task SleepExecutor_DefaultServiceMemoryQuery_ReportsPrivateWorkingSetAndLogsPrivateWsLabel()
+    {
+        var profile = new SuiteProfile
+        {
+            Id = "svc-private-ws-default",
+            DisplayName = "Service Private WS Test",
+            TriggerProcesses = [new TriggerProcessSpec { ExecutableName = "MainApp.exe" }],
+            ManagedServices = [new ManagedServiceSpec { Name = "DedicatedSvc", StartOnWake = true }],
+            ManagedProcesses = []
+        };
+
+        var events = new List<string>();
+        var logs = new List<string>();
+        var fakeScm = new FakeServiceControlManager(events);
+        uint currentPid = (uint)Environment.ProcessId;
+        fakeScm.Services["DedicatedSvc"] = new ServiceConfigInfo(
+            ServiceOperationStatus.Success,
+            ServiceStartMode.Manual,
+            DelayedAutostart: false,
+            CurrentState: ServiceControlManager.ServiceRunning,
+            ProcessId: currentPid,
+            IsSharedServiceProcess: false);
+
+        var baselineStore = new BaselineStore(_baselinePath);
+
+        SleepExecutionResult result = await SleepExecutor.ExecuteAsync(
+            profile: profile,
+            dryRun: false,
+            scm: fakeScm,
+            baselineStore: baselineStore,
+            getRunningProcesses: () => new Dictionary<uint, string>(),
+            queryFullImagePath: _ => @"C:\Program Files\Vendor\DedicatedSvc.exe",
+            terminateProcess: (_, _, _) => new ProcessTerminationOutcome(false, 0),
+            shouldContinue: () => true,
+            logInfo: msg => logs.Add(msg));
+
+        using System.Diagnostics.Process current = System.Diagnostics.Process.GetCurrentProcess();
+        current.Refresh();
+        ulong totalWorkingSet = (ulong)current.WorkingSet64;
+
+        Assert.True(result.FreedBytes > 0, "Expected default service memory query to return non-zero PrivateWS.");
+        Assert.True(
+            result.FreedBytes < totalWorkingSet,
+            $"Expected service PrivateWS ({result.FreedBytes}) to be strictly less than total WorkingSet ({totalWorkingSet}).");
+        Assert.Contains(logs, l => l.Contains("PrivateWS=", StringComparison.Ordinal));
+    }
+
+    [Fact]
     public async Task SleeperWorker_NotInstalledProfileSkippedOnAutoSleep_AndRamTotalsCountOnlySleepingProfiles()
     {
         string profilesDir = Path.Combine(_tempDir, "profiles");

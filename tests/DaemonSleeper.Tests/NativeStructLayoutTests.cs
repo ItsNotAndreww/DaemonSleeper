@@ -60,7 +60,7 @@ public sealed class NativeStructLayoutTests
     }
 
     [Fact]
-    public void ProcessMemoryCountersEx_MatchesExactWindowsX64AbiSizeAndOffsets()
+    public void ProcessMemoryCountersStructs_MatchExactWindowsX64AbiSizesAndOffsets()
     {
         Assert.True(Environment.Is64BitProcess, "DaemonSleeper targets x64 only.");
 
@@ -72,30 +72,90 @@ public sealed class NativeStructLayoutTests
         Assert.Equal(0x38, (int)Marshal.OffsetOf<ProcessMemoryHelper.PROCESS_MEMORY_COUNTERS_EX>(nameof(ProcessMemoryHelper.PROCESS_MEMORY_COUNTERS_EX.PagefileUsage)));
         Assert.Equal(0x40, (int)Marshal.OffsetOf<ProcessMemoryHelper.PROCESS_MEMORY_COUNTERS_EX>(nameof(ProcessMemoryHelper.PROCESS_MEMORY_COUNTERS_EX.PeakPagefileUsage)));
         Assert.Equal(0x48, (int)Marshal.OffsetOf<ProcessMemoryHelper.PROCESS_MEMORY_COUNTERS_EX>(nameof(ProcessMemoryHelper.PROCESS_MEMORY_COUNTERS_EX.PrivateUsage)));
+
+        Assert.Equal(96, Unsafe.SizeOf<ProcessMemoryHelper.PROCESS_MEMORY_COUNTERS_EX2>());
+        Assert.Equal(0x00, (int)Marshal.OffsetOf<ProcessMemoryHelper.PROCESS_MEMORY_COUNTERS_EX2>(nameof(ProcessMemoryHelper.PROCESS_MEMORY_COUNTERS_EX2.cb)));
+        Assert.Equal(0x04, (int)Marshal.OffsetOf<ProcessMemoryHelper.PROCESS_MEMORY_COUNTERS_EX2>(nameof(ProcessMemoryHelper.PROCESS_MEMORY_COUNTERS_EX2.PageFaultCount)));
+        Assert.Equal(0x08, (int)Marshal.OffsetOf<ProcessMemoryHelper.PROCESS_MEMORY_COUNTERS_EX2>(nameof(ProcessMemoryHelper.PROCESS_MEMORY_COUNTERS_EX2.PeakWorkingSetSize)));
+        Assert.Equal(0x10, (int)Marshal.OffsetOf<ProcessMemoryHelper.PROCESS_MEMORY_COUNTERS_EX2>(nameof(ProcessMemoryHelper.PROCESS_MEMORY_COUNTERS_EX2.WorkingSetSize)));
+        Assert.Equal(0x48, (int)Marshal.OffsetOf<ProcessMemoryHelper.PROCESS_MEMORY_COUNTERS_EX2>(nameof(ProcessMemoryHelper.PROCESS_MEMORY_COUNTERS_EX2.PrivateUsage)));
+        Assert.Equal(0x50, (int)Marshal.OffsetOf<ProcessMemoryHelper.PROCESS_MEMORY_COUNTERS_EX2>(nameof(ProcessMemoryHelper.PROCESS_MEMORY_COUNTERS_EX2.PrivateWorkingSetSize)));
+        Assert.Equal(0x58, (int)Marshal.OffsetOf<ProcessMemoryHelper.PROCESS_MEMORY_COUNTERS_EX2>(nameof(ProcessMemoryHelper.PROCESS_MEMORY_COUNTERS_EX2.SharedCommitUsage)));
+
+        Assert.Equal(112, Unsafe.SizeOf<ProcessMemoryHelper.VM_COUNTERS_EX2>());
+        Assert.Equal(0x00, (int)Marshal.OffsetOf<ProcessMemoryHelper.VM_COUNTERS_EX2>(nameof(ProcessMemoryHelper.VM_COUNTERS_EX2.PeakVirtualSize)));
+        Assert.Equal(0x10, (int)Marshal.OffsetOf<ProcessMemoryHelper.VM_COUNTERS_EX2>(nameof(ProcessMemoryHelper.VM_COUNTERS_EX2.PageFaultCount)));
+        Assert.Equal(0x18, (int)Marshal.OffsetOf<ProcessMemoryHelper.VM_COUNTERS_EX2>(nameof(ProcessMemoryHelper.VM_COUNTERS_EX2.PeakWorkingSetSize)));
+        Assert.Equal(0x20, (int)Marshal.OffsetOf<ProcessMemoryHelper.VM_COUNTERS_EX2>(nameof(ProcessMemoryHelper.VM_COUNTERS_EX2.WorkingSetSize)));
+        Assert.Equal(0x58, (int)Marshal.OffsetOf<ProcessMemoryHelper.VM_COUNTERS_EX2>(nameof(ProcessMemoryHelper.VM_COUNTERS_EX2.PrivateUsage)));
+        Assert.Equal(0x60, (int)Marshal.OffsetOf<ProcessMemoryHelper.VM_COUNTERS_EX2>(nameof(ProcessMemoryHelper.VM_COUNTERS_EX2.PrivateWorkingSetSize)));
+        Assert.Equal(0x68, (int)Marshal.OffsetOf<ProcessMemoryHelper.VM_COUNTERS_EX2>(nameof(ProcessMemoryHelper.VM_COUNTERS_EX2.SharedCommitUsage)));
     }
 
     [Fact]
-    public void ProcessMemoryHelper_ReadsCurrentProcessPrivateUsageBytes()
+    public void ProcessMemoryHelper_ReadsCurrentProcessPrivateWorkingSetBytes_AcrossPrimaryAndFallbackPaths()
     {
         using Process current = Process.GetCurrentProcess();
-        bool ok = ProcessMemoryHelper.TryGetPrivateUsageBytes(current.Handle, out ulong privateBytes);
 
-        Assert.True(ok);
-        Assert.True(privateBytes > 0, "Expected non-zero PrivateUsage for current test process.");
+        Assert.True(ProcessMemoryHelper.TryGetPrivateWorkingSetBytes(current.Handle, out ulong pwsByHandle));
+        Assert.True(pwsByHandle > 0, "Expected non-zero PrivateWorkingSetSize by handle.");
+        current.Refresh();
+        ulong totalWorkingSetBytes = (ulong)current.WorkingSet64;
+        Assert.True(totalWorkingSetBytes > 0);
+        Assert.True(
+            pwsByHandle <= totalWorkingSetBytes,
+            $"Expected PrivateWorkingSet ({pwsByHandle}) <= TotalWorkingSet ({totalWorkingSetBytes}).");
 
-        Assert.False(ProcessMemoryHelper.TryGetPrivateUsageBytes(0, out ulong invalidZero));
-        Assert.Equal(0UL, invalidZero);
-        Assert.False(ProcessMemoryHelper.TryGetPrivateUsageBytes(-1, out ulong invalidMinusOne));
-        Assert.Equal(0UL, invalidMinusOne);
+        Assert.True(ProcessMemoryHelper.TryGetPrivateWorkingSetBytes((uint)current.Id, out ulong pwsByPid));
+        Assert.True(pwsByPid > 0, "Expected non-zero PrivateWorkingSetSize by PID.");
+        current.Refresh();
+        Assert.True(
+            pwsByPid <= (ulong)current.WorkingSet64,
+            $"Expected PrivateWorkingSet by PID ({pwsByPid}) <= TotalWorkingSet ({current.WorkingSet64}).");
 
-        Assert.True(ProcessMemoryHelper.TryGetWorkingSetBytes(current.Handle, out ulong wsByHandle));
-        Assert.True(wsByHandle > 0, "Expected non-zero WorkingSetSize for current test process.");
-        Assert.True(ProcessMemoryHelper.TryGetWorkingSetBytes((uint)current.Id, out ulong wsByPid));
-        Assert.True(wsByPid > 0, "Expected non-zero WorkingSetSize by PID for current test process.");
-        Assert.False(ProcessMemoryHelper.TryGetWorkingSetBytes(0u, out ulong invalidWsPid));
-        Assert.Equal(0UL, invalidWsPid);
-        Assert.False(ProcessMemoryHelper.TryGetWorkingSetBytes(0, out ulong invalidWsHandle));
-        Assert.Equal(0UL, invalidWsHandle);
+        // Verify primary path (K32GetProcessMemoryInfo -> PROCESS_MEMORY_COUNTERS_EX2) directly;
+        // pre-2023 Win10 builds without EX2 support may return false with 0 and fall through to NtQueryInformationProcess.
+        if (ProcessMemoryHelper.TryQueryPrivateWorkingSetViaEx2(current.Handle, out ulong pwsEx2))
+        {
+            Assert.True(pwsEx2 > 0, "Expected non-zero PrivateWorkingSetSize from PROCESS_MEMORY_COUNTERS_EX2.");
+            current.Refresh();
+            Assert.True(pwsEx2 <= (ulong)current.PeakWorkingSet64);
+        }
+        else
+        {
+            Assert.Equal(0UL, pwsEx2);
+        }
+
+        // Verify fallback 1 (NtQueryInformationProcess ProcessVmCounters -> VM_COUNTERS_EX2) directly.
+        Assert.True(ProcessMemoryHelper.TryQueryPrivateWorkingSetViaNtVmCountersEx2(current.Handle, out ulong pwsNt));
+        Assert.True(pwsNt > 0, "Expected non-zero PrivateWorkingSetSize from NtQueryInformationProcess VM_COUNTERS_EX2.");
+        current.Refresh();
+        Assert.True(pwsNt <= (ulong)current.PeakWorkingSet64);
+
+        // Verify fallback 2 (PROCESS_MEMORY_COUNTERS_EX -> Min(WorkingSetSize, PrivateUsage)) directly.
+        // Bound against monotonic PeakWorkingSet64 because Min(WS, PrivateUsage) can equal current WS with 0 headroom under parallel GC.
+        Assert.True(ProcessMemoryHelper.TryQueryPrivateWorkingSetViaExFallback(current.Handle, out ulong pwsExFallback));
+        Assert.True(pwsExFallback > 0, "Expected non-zero fallback estimate from PROCESS_MEMORY_COUNTERS_EX.");
+        current.Refresh();
+        Assert.True(pwsExFallback <= (ulong)current.PeakWorkingSet64);
+
+        // Invalid handles and PID 0 must return false and zero across public entry points and internal helpers.
+        Assert.False(ProcessMemoryHelper.TryGetPrivateWorkingSetBytes(0, out ulong invalidZeroHandle));
+        Assert.Equal(0UL, invalidZeroHandle);
+        Assert.False(ProcessMemoryHelper.TryGetPrivateWorkingSetBytes(-1, out ulong invalidMinusOneHandle));
+        Assert.Equal(0UL, invalidMinusOneHandle);
+        Assert.False(ProcessMemoryHelper.TryGetPrivateWorkingSetBytes(0u, out ulong invalidZeroPid));
+        Assert.Equal(0UL, invalidZeroPid);
+
+        foreach (nint invalidHandle in new nint[] { 0, -1 })
+        {
+            Assert.False(ProcessMemoryHelper.TryQueryPrivateWorkingSetViaEx2(invalidHandle, out ulong ex2Invalid));
+            Assert.Equal(0UL, ex2Invalid);
+            Assert.False(ProcessMemoryHelper.TryQueryPrivateWorkingSetViaNtVmCountersEx2(invalidHandle, out ulong ntInvalid));
+            Assert.Equal(0UL, ntInvalid);
+            Assert.False(ProcessMemoryHelper.TryQueryPrivateWorkingSetViaExFallback(invalidHandle, out ulong fbInvalid));
+            Assert.Equal(0UL, fbInvalid);
+        }
     }
 
     [Fact]

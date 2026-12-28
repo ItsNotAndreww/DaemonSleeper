@@ -41,7 +41,7 @@ public static class SleepExecutor
             return new SleepExecutionResult(0, 0);
         }
 
-        Func<uint, ulong> queryServiceWs = queryServiceWorkingSetBytes ?? DefaultQueryServiceWorkingSetBytes;
+        Func<uint, ulong> queryServicePrivateWs = queryServiceWorkingSetBytes ?? DefaultQueryServicePrivateWorkingSetBytes;
         BaselineSnapshot? baselineSnapshot = LoadBaselineSafe(baselineStore, dryRun);
         HashSet<uint> protectedServiceHostPids = [];
         HashSet<uint> countedServicePids = [];
@@ -119,28 +119,28 @@ public static class SleepExecutor
                     }
                 }
 
-                ulong preStopServiceWorkingSet = 0;
+                ulong preStopServicePrivateWs = 0;
                 if (cfg.ProcessId != 0 &&
                     cfg.CurrentState != ServiceControlManager.ServiceStopped &&
                     !cfg.IsSharedServiceProcess &&
                     !countedServicePids.Contains(cfg.ProcessId) &&
                     IsDedicatedServiceProcessImage(queryFullImagePath(cfg.ProcessId)))
                 {
-                    preStopServiceWorkingSet = queryServiceWs(cfg.ProcessId);
+                    preStopServicePrivateWs = queryServicePrivateWs(cfg.ProcessId);
                 }
 
                 ServiceOperationResult stopRes = await scm
                     .StopServiceAsync(svc.Name, cancellationToken: cancellationToken)
                     .ConfigureAwait(false);
                 if (stopRes.Status == ServiceOperationStatus.Success &&
-                    preStopServiceWorkingSet > 0 &&
+                    preStopServicePrivateWs > 0 &&
                     countedServicePids.Add(cfg.ProcessId))
                 {
-                    passFreedBytes += preStopServiceWorkingSet;
+                    passFreedBytes += preStopServicePrivateWs;
                 }
 
                 logInfo?.Invoke(
-                    $"Sleep profile '{profile.Id}': StopService('{svc.Name}') -> {stopRes.Status} (Win32={stopRes.Win32Error}, WorkingSet={preStopServiceWorkingSet / (1024.0 * 1024.0):F1} MB).");
+                    $"Sleep profile '{profile.Id}': StopService('{svc.Name}') -> {stopRes.Status} (Win32={stopRes.Win32Error}, PrivateWS={preStopServicePrivateWs / (1024.0 * 1024.0):F1} MB).");
 
                 if (stopRes.Status is not (ServiceOperationStatus.Success or ServiceOperationStatus.AlreadyInDesiredState) &&
                     cfg.ProcessId == 0)
@@ -231,8 +231,8 @@ public static class SleepExecutor
         return new SleepExecutionResult(terminatedCount, passFreedBytes);
     }
 
-    private static ulong DefaultQueryServiceWorkingSetBytes(uint pid) =>
-        ProcessMemoryHelper.TryGetWorkingSetBytes(pid, out ulong ws) ? ws : 0;
+    private static ulong DefaultQueryServicePrivateWorkingSetBytes(uint pid) =>
+        ProcessMemoryHelper.TryGetPrivateWorkingSetBytes(pid, out ulong privateWs) ? privateWs : 0;
 
     private static bool IsDedicatedServiceProcessImage(string? fullPath)
     {

@@ -1335,9 +1335,9 @@ public sealed partial class SleeperWorker : BackgroundService, ISleeperControlle
         uint pid,
         string expectedExeName,
         string? pathContains,
-        out ulong freedPrivateBytes)
+        out ulong freedPrivateWorkingSetBytes)
     {
-        freedPrivateBytes = 0;
+        freedPrivateWorkingSetBytes = 0;
         if (ImmutableDenyList.IsDenied(expectedExeName))
         {
             return false;
@@ -1364,13 +1364,13 @@ public sealed partial class SleeperWorker : BackgroundService, ISleeperControlle
                 return false;
             }
 
-            bool hasMemory = ProcessMemoryHelper.TryGetPrivateUsageBytes(hProcess, out ulong privateBytes);
+            bool hasMemory = ProcessMemoryHelper.TryGetPrivateWorkingSetBytes(hProcess, out ulong privateWorkingSetBytes);
             if (!TerminateProcess(hProcess, 0))
             {
                 return false;
             }
 
-            freedPrivateBytes = hasMemory ? privateBytes : 0;
+            freedPrivateWorkingSetBytes = hasMemory ? privateWorkingSetBytes : 0;
             return true;
         }
         finally
