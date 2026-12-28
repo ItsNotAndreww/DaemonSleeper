@@ -38,6 +38,7 @@ public sealed class ProfileStateMachine
     private readonly int _maxRespawnsInWindow;
     private ProfileState _state;
     private DateTimeOffset? _cooldownEndsAt;
+    private ulong _ramSavedBytes;
 
     public ProfileStateMachine(
         string profileId,
@@ -108,6 +109,33 @@ public sealed class ProfileStateMachine
         }
     }
 
+    public ulong RamSavedBytes
+    {
+        get
+        {
+            lock (_gate)
+            {
+                return _state == ProfileState.Sleeping ? _ramSavedBytes : 0;
+            }
+        }
+    }
+
+    public void RecordSleepPassFreedBytes(ulong freedBytes)
+    {
+        lock (_gate)
+        {
+            _ramSavedBytes = _state == ProfileState.Sleeping ? freedBytes : 0;
+        }
+    }
+
+    public void ClearRamSavedBytes()
+    {
+        lock (_gate)
+        {
+            _ramSavedBytes = 0;
+        }
+    }
+
     public StateTransitionResult BeginCooldownIfIdle(DateTimeOffset now)
     {
         lock (_gate)
@@ -115,6 +143,7 @@ public sealed class ProfileStateMachine
             ProfileState previous = _state;
             if (_state == ProfileState.Sleeping && _activeTriggerPids.Count == 0)
             {
+                _ramSavedBytes = 0;
                 _cooldownEndsAt = now + CooldownDuration;
                 _state = ProfileState.Cooldown;
                 return new StateTransitionResult(previous, _state, ProfileAction.None);
@@ -135,16 +164,19 @@ public sealed class ProfileStateMachine
             {
                 case ProfileState.Sleeping:
                 case ProfileState.SyncDeferredTimeout:
+                    _ramSavedBytes = 0;
                     _cooldownEndsAt = null;
                     _state = ProfileState.Awake;
                     return new StateTransitionResult(previous, _state, ProfileAction.WakeServices);
 
                 case ProfileState.Cooldown:
+                    _ramSavedBytes = 0;
                     _cooldownEndsAt = null;
                     _state = ProfileState.Awake;
                     return new StateTransitionResult(previous, _state, ProfileAction.None);
 
                 case ProfileState.SyncDeferred:
+                    _ramSavedBytes = 0;
                     _cooldownEndsAt = null;
                     _state = ProfileState.Awake;
                     return new StateTransitionResult(previous, _state, ProfileAction.CancelIoGuard);
@@ -152,6 +184,7 @@ public sealed class ProfileStateMachine
                 case ProfileState.Awake:
                 case ProfileState.LoopBroken:
                 default:
+                    _ramSavedBytes = 0;
                     return new StateTransitionResult(previous, _state, ProfileAction.None);
             }
         }
@@ -169,6 +202,7 @@ public sealed class ProfileStateMachine
 
             if (_activeTriggerPids.Count == 0 && _state == ProfileState.Awake)
             {
+                _ramSavedBytes = 0;
                 _cooldownEndsAt = now + CooldownDuration;
                 _state = ProfileState.Cooldown;
                 return new StateTransitionResult(previous, _state, ProfileAction.None);
@@ -189,6 +223,7 @@ public sealed class ProfileStateMachine
             }
 
             _cooldownEndsAt = null;
+            _ramSavedBytes = 0;
             if (_hasIoGuardedProcesses)
             {
                 _state = ProfileState.SyncDeferred;
@@ -210,6 +245,7 @@ public sealed class ProfileStateMachine
                 return new StateTransitionResult(previous, _state, ProfileAction.None);
             }
 
+            _ramSavedBytes = 0;
             _state = ProfileState.Sleeping;
             return new StateTransitionResult(previous, _state, ProfileAction.ExecuteSleep);
         }
@@ -225,6 +261,7 @@ public sealed class ProfileStateMachine
                 return new StateTransitionResult(previous, _state, ProfileAction.None);
             }
 
+            _ramSavedBytes = 0;
             _state = ProfileState.SyncDeferredTimeout;
             return new StateTransitionResult(previous, _state, ProfileAction.None);
         }
@@ -239,6 +276,8 @@ public sealed class ProfileStateMachine
             {
                 return new StateTransitionResult(previous, _state, ProfileAction.None);
             }
+
+            _ramSavedBytes = 0;
 
             while (_respawnTimestamps.Count > 0 && (now - _respawnTimestamps.Peek()) > LoopBreakerWindow)
             {
@@ -266,6 +305,7 @@ public sealed class ProfileStateMachine
             _activeTriggerPids.Clear();
             _respawnTimestamps.Clear();
             _cooldownEndsAt = null;
+            _ramSavedBytes = 0;
             _state = state;
         }
     }
@@ -282,6 +322,7 @@ public sealed class ProfileStateMachine
             _activeTriggerPids.Clear();
             _respawnTimestamps.Clear();
             _cooldownEndsAt = null;
+            _ramSavedBytes = 0;
 
             foreach (uint pid in activeTriggerPids)
             {
@@ -312,6 +353,7 @@ public sealed class ProfileStateMachine
         {
             _cooldownEndsAt = null;
             _respawnTimestamps.Clear();
+            _ramSavedBytes = 0;
             _state = ProfileState.Awake;
         }
     }
@@ -321,6 +363,7 @@ public sealed class ProfileStateMachine
         lock (_gate)
         {
             _cooldownEndsAt = null;
+            _ramSavedBytes = 0;
             _state = ProfileState.SyncDeferred;
         }
     }
@@ -335,6 +378,7 @@ public sealed class ProfileStateMachine
             }
 
             _cooldownEndsAt = null;
+            _ramSavedBytes = 0;
             _state = ProfileState.SyncDeferred;
             return true;
         }
@@ -345,6 +389,7 @@ public sealed class ProfileStateMachine
         lock (_gate)
         {
             _cooldownEndsAt = null;
+            _ramSavedBytes = 0;
             _state = ProfileState.Sleeping;
         }
     }
@@ -359,6 +404,7 @@ public sealed class ProfileStateMachine
             }
 
             _cooldownEndsAt = null;
+            _ramSavedBytes = 0;
             _state = ProfileState.Sleeping;
             return true;
         }

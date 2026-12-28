@@ -55,11 +55,13 @@ function Resolve-ReleaseSources {
         $baseDir = [System.IO.Path]::GetFullPath($ExplicitSourceDir)
         $svc = Join-Path -Path $baseDir -ChildPath 'DaemonSleeper.Service.exe'
         $tray = Join-Path -Path $baseDir -ChildPath 'DaemonSleeper.Tray.exe'
+        $ui = Join-Path -Path $baseDir -ChildPath 'DaemonSleeper.UI.exe'
         $profiles = Join-Path -Path $baseDir -ChildPath 'profiles'
 
         $missing = @()
         if (-not (Test-Path -LiteralPath $svc -PathType Leaf)) { $missing += $svc }
         if (-not (Test-Path -LiteralPath $tray -PathType Leaf)) { $missing += $tray }
+        if (-not (Test-Path -LiteralPath $ui -PathType Leaf)) { $missing += $ui }
         if (-not (Test-Path -LiteralPath $profiles -PathType Container)) { $missing += $profiles }
         if ($missing.Count -gt 0) {
             throw ("Required release files not found under -SourceDir '{0}': {1}" -f $baseDir, ($missing -join ', '))
@@ -68,6 +70,7 @@ function Resolve-ReleaseSources {
         return [PSCustomObject]@{
             ServiceExe  = $svc
             TrayExe     = $tray
+            UiExe       = $ui
             ProfilesDir = $profiles
         }
     }
@@ -75,13 +78,16 @@ function Resolve-ReleaseSources {
     # 1. Flat release zip layout: binaries and profiles\ sit beside install.ps1
     $flatSvc = Join-Path -Path $PSScriptRoot -ChildPath 'DaemonSleeper.Service.exe'
     $flatTray = Join-Path -Path $PSScriptRoot -ChildPath 'DaemonSleeper.Tray.exe'
+    $flatUi = Join-Path -Path $PSScriptRoot -ChildPath 'DaemonSleeper.UI.exe'
     $flatProfiles = Join-Path -Path $PSScriptRoot -ChildPath 'profiles'
     if ((Test-Path -LiteralPath $flatSvc -PathType Leaf) -and
         (Test-Path -LiteralPath $flatTray -PathType Leaf) -and
+        (Test-Path -LiteralPath $flatUi -PathType Leaf) -and
         (Test-Path -LiteralPath $flatProfiles -PathType Container)) {
         return [PSCustomObject]@{
             ServiceExe  = $flatSvc
             TrayExe     = $flatTray
+            UiExe       = $flatUi
             ProfilesDir = $flatProfiles
         }
     }
@@ -91,8 +97,10 @@ function Resolve-ReleaseSources {
     if (-not [string]::IsNullOrWhiteSpace($repoRoot)) {
         $repoSvcDir = Join-Path -Path $repoRoot -ChildPath 'src\DaemonSleeper.Service\bin\Release\net10.0-windows\win-x64\publish'
         $repoTrayDir = Join-Path -Path $repoRoot -ChildPath 'src\DaemonSleeper.Tray\bin\Release\net10.0-windows\win-x64\publish'
+        $repoUiDir = Join-Path -Path $repoRoot -ChildPath 'src\DaemonSleeper.UI\bin\Release\net10.0-windows\win-x64\publish'
         $repoSvc = Join-Path -Path $repoSvcDir -ChildPath 'DaemonSleeper.Service.exe'
         $repoTray = Join-Path -Path $repoTrayDir -ChildPath 'DaemonSleeper.Tray.exe'
+        $repoUi = Join-Path -Path $repoUiDir -ChildPath 'DaemonSleeper.UI.exe'
         $repoProfiles = Join-Path -Path $repoSvcDir -ChildPath 'profiles'
         if (-not (Test-Path -LiteralPath $repoProfiles -PathType Container)) {
             $repoProfiles = Join-Path -Path $repoRoot -ChildPath 'src\DaemonSleeper.Service\profiles'
@@ -100,16 +108,18 @@ function Resolve-ReleaseSources {
 
         if ((Test-Path -LiteralPath $repoSvc -PathType Leaf) -and
             (Test-Path -LiteralPath $repoTray -PathType Leaf) -and
+            (Test-Path -LiteralPath $repoUi -PathType Leaf) -and
             (Test-Path -LiteralPath $repoProfiles -PathType Container)) {
             return [PSCustomObject]@{
                 ServiceExe  = $repoSvc
                 TrayExe     = $repoTray
+                UiExe       = $repoUi
                 ProfilesDir = $repoProfiles
             }
         }
     }
 
-    throw ("Could not locate DaemonSleeper.Service.exe, DaemonSleeper.Tray.exe, and profiles\ in '{0}' or repository publish folders. Extract the release zip or run Release win-x64 publish first, or pass -SourceDir." -f $PSScriptRoot)
+    throw ("Could not locate DaemonSleeper.Service.exe, DaemonSleeper.Tray.exe, DaemonSleeper.UI.exe, and profiles\ in '{0}' or repository publish folders. Extract the release zip or run Release win-x64 publish for all three projects first, or pass -SourceDir." -f $PSScriptRoot)
 }
 
 function Stop-ProcessAndWait {
@@ -242,10 +252,12 @@ $targetDir = Resolve-SafeInstallDir -PathValue $InstallDir
 $targetProfilesDir = Join-Path -Path $targetDir -ChildPath 'profiles'
 $targetServiceExe = Join-Path -Path $targetDir -ChildPath 'DaemonSleeper.Service.exe'
 $targetTrayExe = Join-Path -Path $targetDir -ChildPath 'DaemonSleeper.Tray.exe'
+$targetUiExe = Join-Path -Path $targetDir -ChildPath 'DaemonSleeper.UI.exe'
 $scExe = Join-Path -Path $env:SystemRoot -ChildPath 'System32\sc.exe'
 
-# 1. Idempotent upgrade: stop running tray and service and wait until binaries unlock.
+# 1. Idempotent upgrade: stop running tray, UI, and service and wait until binaries unlock.
 Stop-ProcessAndWait -ProcessName 'DaemonSleeper.Tray' -TimeoutSeconds 15
+Stop-ProcessAndWait -ProcessName 'DaemonSleeper.UI' -TimeoutSeconds 15
 $serviceExists = Stop-ExistingServiceAndWait -Name $ServiceName -TimeoutSeconds 20
 Stop-ProcessAndWait -ProcessName 'DaemonSleeper.Service' -TimeoutSeconds 15
 
@@ -259,6 +271,9 @@ if ([System.IO.Path]::GetFullPath($sources.ServiceExe) -ine $targetServiceExe) {
 }
 if ([System.IO.Path]::GetFullPath($sources.TrayExe) -ine $targetTrayExe) {
     Copy-Item -LiteralPath $sources.TrayExe -Destination $targetTrayExe -Force
+}
+if ([System.IO.Path]::GetFullPath($sources.UiExe) -ine $targetUiExe) {
+    Copy-Item -LiteralPath $sources.UiExe -Destination $targetUiExe -Force
 }
 
 foreach ($profileFile in $profileFiles) {

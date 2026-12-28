@@ -1,41 +1,44 @@
 using System.ComponentModel;
 using System.Drawing.Drawing2D;
-using System.Runtime.InteropServices;
+using System.Reflection;
 using DaemonSleeper.Core.Ipc;
 
-namespace DaemonSleeper.Tray;
+namespace DaemonSleeper.UI;
 
-internal sealed partial class StatusForm : Form
+internal sealed class StatusForm : Form
 {
-    private const int DwmwaUseImmersiveDarkMode = 20;
+    // Native Windows 11 neutral dark palette (no navy/Tailwind tint)
+    private static readonly Color BgWindow = Color.FromArgb(28, 28, 28);         // #1C1C1C
+    private static readonly Color BgSurface = Color.FromArgb(36, 36, 36);        // #242424
+    private static readonly Color BgSurfaceHover = Color.FromArgb(43, 43, 43);   // #2B2B2B
+    private static readonly Color BgSurfaceMuted = Color.FromArgb(32, 32, 32);   // #202020
+    private static readonly Color BgSelected = Color.FromArgb(42, 42, 42);       // #2A2A2A
+    private static readonly Color BgButton = Color.FromArgb(45, 45, 45);         // #2D2D2D
+    private static readonly Color BgButtonHover = Color.FromArgb(56, 56, 56);    // #383838
+    private static readonly Color BgButtonPressed = Color.FromArgb(37, 37, 37);  // #252525
+    private static readonly Color BgDanger = Color.FromArgb(54, 34, 34);         // #362222
+    private static readonly Color BgDangerHover = Color.FromArgb(72, 40, 40);    // #482828
+    private static readonly Color BorderSubtle = Color.FromArgb(53, 53, 53);     // #353535
+    private static readonly Color BorderSelected = Color.FromArgb(76, 194, 255); // #4CC2FF
+    private static readonly Color BorderDanger = Color.FromArgb(163, 61, 59);    // #A33D3B
 
-    private static readonly Color BgWindow = Color.FromArgb(18, 21, 28);
-    private static readonly Color BgSurface = Color.FromArgb(26, 31, 43);
-    private static readonly Color BgSurfaceMuted = Color.FromArgb(22, 26, 36);
-    private static readonly Color BgSelected = Color.FromArgb(35, 43, 60);
-    private static readonly Color BgButton = Color.FromArgb(36, 43, 58);
-    private static readonly Color BgButtonHover = Color.FromArgb(48, 57, 77);
-    private static readonly Color BgDanger = Color.FromArgb(59, 24, 34);
-    private static readonly Color BgDangerHover = Color.FromArgb(78, 30, 43);
-    private static readonly Color BorderSubtle = Color.FromArgb(45, 54, 72);
-    private static readonly Color BorderSelected = Color.FromArgb(56, 189, 248);
-    private static readonly Color BorderDanger = Color.FromArgb(185, 68, 82);
+    private static readonly Color TextPrimary = Color.FromArgb(243, 243, 243);   // #F3F3F3
+    private static readonly Color TextSecondary = Color.FromArgb(158, 158, 158); // #9E9E9E
+    private static readonly Color TextMuted = Color.FromArgb(118, 118, 118);     // #767676
 
-    private static readonly Color TextPrimary = Color.FromArgb(241, 245, 249);
-    private static readonly Color TextSecondary = Color.FromArgb(156, 171, 192);
-    private static readonly Color TextMuted = Color.FromArgb(108, 122, 144);
-
-    private static readonly Color AccentEmerald = Color.FromArgb(16, 185, 129);
-    private static readonly Color AccentSky = Color.FromArgb(56, 189, 248);
-    private static readonly Color AccentAmber = Color.FromArgb(245, 158, 11);
-    private static readonly Color AccentRed = Color.FromArgb(248, 113, 113);
+    private static readonly Color AccentBlue = Color.FromArgb(76, 194, 255);     // #4CC2FF
+    private static readonly Color AccentGreen = Color.FromArgb(63, 185, 80);     // #3FB950
+    private static readonly Color AccentAmber = Color.FromArgb(210, 153, 34);    // #D29922
+    private static readonly Color AccentRed = Color.FromArgb(248, 81, 73);       // #F85149
 
     private readonly Action _onRefresh;
     private readonly Action<string, bool> _onSetEnabled;
     private readonly Action<string> _onWake;
     private readonly Action<string> _onSleep;
     private readonly Action _onRestoreAll;
+    private readonly uint _activateWindowMessage;
 
+    private readonly Icon? _appIcon;
     private readonly Font _baseFont;
     private readonly Font _titleFont;
     private readonly Font _statusFont;
@@ -51,8 +54,8 @@ internal sealed partial class StatusForm : Form
     private readonly Label _freedValueLabel;
     private readonly Button _refreshButton;
     private readonly Label _detectedSectionLabel;
-    private readonly CheckBox _showUninstalledCheckBox;
-    private readonly DoubleBufferedPanel _listHost;
+    private readonly DarkCheckBox _showUninstalledCheckBox;
+    private readonly DarkScrollPanel _listHost;
     private readonly Button _wakeButton;
     private readonly Button _sleepButton;
     private readonly Button _restoreAllButton;
@@ -60,11 +63,11 @@ internal sealed partial class StatusForm : Form
 
     private readonly Dictionary<string, ProfileRowControl> _rowCache = new(StringComparer.OrdinalIgnoreCase);
     private readonly Label _emptyStateLabel;
-    private readonly Label _uninstalledDividerLabel;
+    private readonly SectionDividerControl _uninstalledDivider;
 
     private bool _serviceOnline;
     private bool _busy;
-    private bool _fontsDisposed;
+    private bool _resourcesDisposed;
     private ServiceStatusSnapshot? _snapshot;
     private string? _selectedProfileId;
     private List<string> _lastRenderedKeyOrder = [];
@@ -74,35 +77,43 @@ internal sealed partial class StatusForm : Form
         Action<string, bool> onSetEnabled,
         Action<string> onWake,
         Action<string> onSleep,
-        Action onRestoreAll)
+        Action onRestoreAll,
+        uint activateWindowMessage = 0)
     {
         _onRefresh = onRefresh;
         _onSetEnabled = onSetEnabled;
         _onWake = onWake;
         _onSleep = onSleep;
         _onRestoreAll = onRestoreAll;
+        _activateWindowMessage = activateWindowMessage;
 
         Text = "DaemonSleeper";
         AutoScaleMode = AutoScaleMode.Dpi;
         StartPosition = FormStartPosition.CenterScreen;
-        Size = new Size(820, 600);
+        Size = new Size(840, 615);
         MinimumSize = new Size(720, 480);
         BackColor = BgWindow;
         ForeColor = TextPrimary;
         DoubleBuffered = true;
 
-        _baseFont = new Font("Segoe UI", 9.5f, FontStyle.Regular);
-        _titleFont = new Font("Segoe UI", 12.5f, FontStyle.Bold);
-        _statusFont = new Font("Segoe UI", 9f, FontStyle.Bold);
-        _ramCaptionFont = new Font("Segoe UI", 7.5f, FontStyle.Bold);
-        _ramValueFont = new Font("Segoe UI", 13.5f, FontStyle.Bold);
-        _sectionFont = new Font("Segoe UI", 8.5f, FontStyle.Bold);
-        _appNameFont = new Font("Segoe UI", 10f, FontStyle.Bold);
-        _warningFont = new Font("Segoe UI", 8.5f, FontStyle.Regular);
+        _appIcon = LoadEmbeddedAppIcon();
+        if (_appIcon is not null)
+        {
+            Icon = _appIcon;
+        }
+
+        _baseFont = new Font("Segoe UI", 9f, FontStyle.Regular);
+        _titleFont = new Font("Segoe UI", 11f, FontStyle.Bold);
+        _statusFont = new Font("Segoe UI", 8.5f, FontStyle.Bold);
+        _ramCaptionFont = new Font("Segoe UI", 7.25f, FontStyle.Bold);
+        _ramValueFont = new Font("Segoe UI", 12.5f, FontStyle.Bold);
+        _sectionFont = new Font("Segoe UI", 8f, FontStyle.Bold);
+        _appNameFont = new Font("Segoe UI", 9.5f, FontStyle.Bold);
+        _warningFont = new Font("Segoe UI", 8.25f, FontStyle.Regular);
         _badgeFont = new Font("Segoe UI", 8.5f, FontStyle.Bold);
-        _boldButtonFont = new Font("Segoe UI", 9.5f, FontStyle.Bold);
+        _boldButtonFont = new Font("Segoe UI", 9f, FontStyle.Bold);
         Font = _baseFont;
-        Padding = new Padding(16);
+        Padding = new Padding(14, 12, 14, 10);
 
         var root = new TableLayoutPanel
         {
@@ -119,14 +130,14 @@ internal sealed partial class StatusForm : Form
         root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
 
-        // 1. Header banner: brand + status on left, total RAM saved + Refresh on right
+        // 1. Compact header bar
         var headerCard = new BorderedPanel(BgSurface, BorderSubtle)
         {
             Dock = DockStyle.Fill,
             AutoSize = true,
             AutoSizeMode = AutoSizeMode.GrowAndShrink,
-            Padding = new Padding(14, 12, 14, 12),
-            Margin = new Padding(0, 0, 0, 12)
+            Padding = new Padding(12, 8, 12, 8),
+            Margin = new Padding(0, 0, 0, 10)
         };
 
         var headerGrid = new TableLayoutPanel
@@ -157,7 +168,7 @@ internal sealed partial class StatusForm : Form
             Font = _titleFont,
             ForeColor = TextPrimary,
             AutoSize = true,
-            Margin = new Padding(0, 0, 0, 2)
+            Margin = new Padding(0, 0, 0, 1)
         };
 
         _statusLabel = new Label
@@ -179,23 +190,23 @@ internal sealed partial class StatusForm : Form
             AutoSize = true,
             BackColor = BgSurface,
             Anchor = AnchorStyles.Right,
-            Margin = new Padding(12, 0, 16, 0)
+            Margin = new Padding(12, 0, 14, 0)
         };
 
         var ramCaption = new Label
         {
-            Text = "TOTAL RAM SAVED",
+            Text = "RAM SAVED (SLEEPING)",
             Font = _ramCaptionFont,
             ForeColor = TextMuted,
             AutoSize = true,
-            Margin = new Padding(0, 0, 0, 1)
+            Margin = Padding.Empty
         };
 
         _freedValueLabel = new Label
         {
-            Text = TrayApplicationContext.FormatMegabytes(0),
+            Text = UiDisplayHelpers.FormatMegabytes(0),
             Font = _ramValueFont,
-            ForeColor = AccentEmerald,
+            ForeColor = TextMuted,
             AutoSize = true,
             Margin = Padding.Empty
         };
@@ -205,7 +216,7 @@ internal sealed partial class StatusForm : Form
 
         _refreshButton = CreateDarkButton("Refresh", isDanger: false);
         _refreshButton.Anchor = AnchorStyles.Right;
-        _refreshButton.Margin = new Padding(0, 4, 0, 0);
+        _refreshButton.Margin = new Padding(0, 3, 0, 0);
         _refreshButton.Click += (_, _) => _onRefresh();
 
         headerGrid.Controls.Add(brandPanel, 0, 0);
@@ -214,7 +225,7 @@ internal sealed partial class StatusForm : Form
         headerCard.Controls.Add(headerGrid);
         root.Controls.Add(headerCard, 0, 0);
 
-        // 2. Section bar: Detected Apps count + "Show uninstalled profiles" toggle
+        // 2. Section bar
         var sectionBar = new TableLayoutPanel
         {
             Dock = DockStyle.Fill,
@@ -222,7 +233,7 @@ internal sealed partial class StatusForm : Form
             RowCount = 1,
             AutoSize = true,
             BackColor = BgWindow,
-            Margin = new Padding(2, 0, 2, 8)
+            Margin = new Padding(2, 0, 2, 6)
         };
         sectionBar.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
         sectionBar.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
@@ -234,10 +245,10 @@ internal sealed partial class StatusForm : Form
             ForeColor = TextSecondary,
             AutoSize = true,
             Anchor = AnchorStyles.Left,
-            Margin = new Padding(0, 3, 0, 0)
+            Margin = new Padding(0, 2, 0, 0)
         };
 
-        _showUninstalledCheckBox = new CheckBox
+        _showUninstalledCheckBox = new DarkCheckBox
         {
             Text = "Show uninstalled profiles (0)",
             Checked = false,
@@ -245,7 +256,6 @@ internal sealed partial class StatusForm : Form
             Font = _warningFont,
             ForeColor = TextSecondary,
             BackColor = BgWindow,
-            FlatStyle = FlatStyle.Standard,
             Anchor = AnchorStyles.Right,
             Cursor = Cursors.Hand,
             Margin = Padding.Empty
@@ -260,13 +270,13 @@ internal sealed partial class StatusForm : Form
         sectionBar.Controls.Add(_showUninstalledCheckBox, 1, 0);
         root.Controls.Add(sectionBar, 0, 1);
 
-        // 3. Scrollable list host for profile cards
-        _listHost = new DoubleBufferedPanel
+        // 3. Scrollable list host with native dark scrollbar
+        _listHost = new DarkScrollPanel
         {
             Dock = DockStyle.Fill,
             AutoScroll = true,
             BackColor = BgWindow,
-            Margin = new Padding(0, 0, 0, 12),
+            Margin = new Padding(0, 0, 0, 10),
             Padding = Padding.Empty
         };
         _listHost.SizeChanged += (_, _) => LayoutVisibleRows();
@@ -279,19 +289,13 @@ internal sealed partial class StatusForm : Form
             ForeColor = TextMuted,
             BackColor = BgSurfaceMuted,
             TextAlign = ContentAlignment.MiddleCenter,
-            Padding = new Padding(16),
+            Padding = new Padding(12),
             Visible = false
         };
 
-        _uninstalledDividerLabel = new Label
+        _uninstalledDivider = new SectionDividerControl(_sectionFont, TextMuted, BorderSubtle, BgWindow)
         {
-            Text = "NOT INSTALLED (0)",
-            Font = _sectionFont,
-            ForeColor = TextMuted,
-            BackColor = BgWindow,
-            AutoSize = false,
-            Height = 24,
-            TextAlign = ContentAlignment.BottomLeft,
+            Title = "NOT INSTALLED (0)",
             Visible = false
         };
 
@@ -303,7 +307,7 @@ internal sealed partial class StatusForm : Form
             RowCount = 1,
             AutoSize = true,
             BackColor = BgWindow,
-            Margin = new Padding(0, 0, 0, 8)
+            Margin = new Padding(0, 0, 0, 6)
         };
         actions.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
         actions.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
@@ -390,6 +394,27 @@ internal sealed partial class StatusForm : Form
     internal (bool WakeEnabled, bool SleepEnabled) GetActionButtonStates() =>
         (_wakeButton.Enabled, _sleepButton.Enabled);
 
+    internal void BringToForeground()
+    {
+        if (IsDisposed)
+        {
+            return;
+        }
+
+        if (WindowState == FormWindowState.Minimized)
+        {
+            WindowState = FormWindowState.Normal;
+        }
+
+        Show();
+        BringToFront();
+        Activate();
+        if (IsHandleCreated)
+        {
+            _ = NativeDarkChrome.SetForegroundWindow(Handle);
+        }
+    }
+
     protected override void OnShown(EventArgs e)
     {
         base.OnShown(e);
@@ -399,8 +424,19 @@ internal sealed partial class StatusForm : Form
     protected override void OnHandleCreated(EventArgs e)
     {
         base.OnHandleCreated(e);
-        int enabled = 1;
-        _ = DwmSetWindowAttribute(Handle, DwmwaUseImmersiveDarkMode, ref enabled, sizeof(int));
+        NativeDarkChrome.ApplyDarkTitleBar(Handle);
+    }
+
+    protected override void WndProc(ref Message m)
+    {
+        if (_activateWindowMessage != 0 && m.Msg == _activateWindowMessage)
+        {
+            BringToForeground();
+            m.Result = 0;
+            return;
+        }
+
+        base.WndProc(ref m);
     }
 
     public void UpdateView(
@@ -417,7 +453,7 @@ internal sealed partial class StatusForm : Form
         {
             _statusLabel.Text = "● Service Offline";
             _statusLabel.ForeColor = TextMuted;
-            _freedValueLabel.Text = TrayApplicationContext.FormatMegabytes(0);
+            _freedValueLabel.Text = UiDisplayHelpers.FormatMegabytes(0);
             _freedValueLabel.ForeColor = TextMuted;
         }
         else
@@ -425,9 +461,9 @@ internal sealed partial class StatusForm : Form
             _statusLabel.Text = snapshot.DryRun
                 ? "● Online (Dry-Run)"
                 : "● Service Online";
-            _statusLabel.ForeColor = snapshot.DryRun ? AccentAmber : AccentEmerald;
-            _freedValueLabel.Text = TrayApplicationContext.FormatMegabytes(snapshot.TotalSessionFreedBytes);
-            _freedValueLabel.ForeColor = AccentEmerald;
+            _statusLabel.ForeColor = snapshot.DryRun ? AccentAmber : AccentGreen;
+            _freedValueLabel.Text = UiDisplayHelpers.FormatMegabytes(snapshot.TotalRamSavedBytes);
+            _freedValueLabel.ForeColor = snapshot.TotalRamSavedBytes > 0 ? AccentGreen : TextSecondary;
         }
 
         _feedbackLabel.Text = feedback;
@@ -505,7 +541,7 @@ internal sealed partial class StatusForm : Form
 
         bool structureChanged = !newOrder.SequenceEqual(_lastRenderedKeyOrder, StringComparer.OrdinalIgnoreCase);
 
-        // Update or create row controls for all visible profiles.
+        bool anyHeightChanged = false;
         foreach (ProfileStatusDto profile in visibleProfiles)
         {
             if (!_rowCache.TryGetValue(profile.Id, out ProfileRowControl? row))
@@ -525,12 +561,17 @@ internal sealed partial class StatusForm : Form
                 _rowCache[profile.Id] = row;
             }
 
+            int prevHeight = row.Height;
             bool isSelected = _selectedProfileId is not null &&
                               profile.Id.Equals(_selectedProfileId, StringComparison.OrdinalIgnoreCase);
             row.Bind(profile, isSelected, interactive: _serviceOnline && !_busy);
+            if (!structureChanged && row.Width > 0 && row.CalculateHeightForWidth(row.Width) != prevHeight)
+            {
+                anyHeightChanged = true;
+            }
         }
 
-        _uninstalledDividerLabel.Text = $"NOT INSTALLED ({notInstalled.Count})";
+        _uninstalledDivider.Title = $"NOT INSTALLED ({notInstalled.Count})";
 
         if (!_serviceOnline || _snapshot is null)
         {
@@ -554,6 +595,7 @@ internal sealed partial class StatusForm : Form
             _listHost.SuspendLayout();
             try
             {
+                _listHost.AutoScrollPosition = Point.Empty;
                 _listHost.Controls.Clear();
                 foreach (string key in newOrder)
                 {
@@ -564,8 +606,8 @@ internal sealed partial class StatusForm : Form
                     }
                     else if (key == "__divider_uninstalled__")
                     {
-                        _uninstalledDividerLabel.Visible = true;
-                        _listHost.Controls.Add(_uninstalledDividerLabel);
+                        _uninstalledDivider.Visible = true;
+                        _listHost.Controls.Add(_uninstalledDivider);
                     }
                     else if (_rowCache.TryGetValue(key, out ProfileRowControl? row))
                     {
@@ -583,29 +625,48 @@ internal sealed partial class StatusForm : Form
 
             LayoutVisibleRows();
         }
+        else if (anyHeightChanged)
+        {
+            LayoutVisibleRows();
+        }
     }
 
     private void LayoutVisibleRows()
     {
         if (_listHost.Controls.Count == 0)
         {
+            _listHost.AutoScrollMinSize = Size.Empty;
             return;
         }
 
-        int scrollOffsetY = _listHost.AutoScrollPosition.Y;
         int minWidth = ScalePx(420);
-        int availWidth = Math.Max(minWidth, _listHost.ClientSize.Width - ScalePx(4));
+        int rightInset = ScalePx(2);
+        int clientW = _listHost.ClientSize.Width;
+        int availWidth = Math.Max(minWidth, clientW - rightInset);
         int totalHeight = ComputeTotalHeight(availWidth);
 
-        // Reserve vertical scrollbar width only when not already visible so we never double-subtract.
+        // If vertical scrollbar is needed but not yet shown, reserve its width cleanly once so
+        // cards never clip horizontally or trigger a horizontal scrollbar.
         if (!_listHost.VerticalScroll.Visible && totalHeight > _listHost.ClientSize.Height)
         {
-            availWidth = Math.Max(minWidth, _listHost.ClientSize.Width - SystemInformation.VerticalScrollBarWidth - ScalePx(6));
+            availWidth = Math.Max(minWidth, clientW - SystemInformation.VerticalScrollBarWidth - ScalePx(6));
+            totalHeight = ComputeTotalHeight(availWidth);
+        }
+        else if (_listHost.VerticalScroll.Visible)
+        {
+            availWidth = Math.Max(minWidth, clientW - ScalePx(6));
+            totalHeight = ComputeTotalHeight(availWidth);
         }
 
-        int rowGap = ScalePx(8);
-        int dividerHeight = ScalePx(24);
-        int emptyHeight = ScalePx(82);
+        int rowGap = ScalePx(4);
+        int dividerTopGap = ScalePx(6);
+        int dividerHeight = _uninstalledDivider.PreferredDividerHeight;
+        int dividerBottomGap = ScalePx(4);
+        int emptyHeight = ScalePx(72);
+
+        int maxScrollY = Math.Max(0, totalHeight - _listHost.ClientSize.Height);
+        int currentScrollY = Math.Clamp(-_listHost.AutoScrollPosition.Y, 0, maxScrollY);
+        int scrollOffsetY = -currentScrollY;
 
         _listHost.SuspendLayout();
         try
@@ -619,11 +680,11 @@ internal sealed partial class StatusForm : Form
                     row.SetBounds(0, y, availWidth, rowHeight);
                     y += rowHeight + rowGap;
                 }
-                else if (ReferenceEquals(ctrl, _uninstalledDividerLabel))
+                else if (ReferenceEquals(ctrl, _uninstalledDivider))
                 {
-                    y += ScalePx(4);
-                    ctrl.SetBounds(ScalePx(2), y, availWidth - ScalePx(4), dividerHeight);
-                    y += dividerHeight + ScalePx(6);
+                    y += dividerTopGap;
+                    ctrl.SetBounds(0, y, availWidth, dividerHeight);
+                    y += dividerHeight + dividerBottomGap;
                 }
                 else if (ReferenceEquals(ctrl, _emptyStateLabel))
                 {
@@ -631,6 +692,8 @@ internal sealed partial class StatusForm : Form
                     y += emptyHeight + rowGap;
                 }
             }
+
+            _listHost.AutoScrollMinSize = new Size(0, totalHeight);
         }
         finally
         {
@@ -640,17 +703,18 @@ internal sealed partial class StatusForm : Form
 
     private int ComputeTotalHeight(int width)
     {
-        int rowGap = ScalePx(8);
-        int dividerTotal = ScalePx(34);
-        int emptyTotal = ScalePx(90);
+        int rowGap = ScalePx(4);
+        int dividerTotal = ScalePx(6) + _uninstalledDivider.PreferredDividerHeight + ScalePx(4);
+        int emptyTotal = ScalePx(72) + rowGap;
         int total = 0;
+
         foreach (Control ctrl in _listHost.Controls)
         {
             if (ctrl is ProfileRowControl row)
             {
                 total += row.CalculateHeightForWidth(width) + rowGap;
             }
-            else if (ReferenceEquals(ctrl, _uninstalledDividerLabel))
+            else if (ReferenceEquals(ctrl, _uninstalledDivider))
             {
                 total += dividerTotal;
             }
@@ -660,7 +724,8 @@ internal sealed partial class StatusForm : Form
             }
         }
 
-        return total;
+        // Small bottom breathing room so the last card border is never clipped at max scroll.
+        return total > 0 ? total + ScalePx(2) : 0;
     }
 
     private int ScalePx(int px) => (int)Math.Round(px * (DeviceDpi / 96f));
@@ -727,21 +792,38 @@ internal sealed partial class StatusForm : Form
             FlatStyle = FlatStyle.Flat,
             BackColor = isDanger ? BgDanger : BgButton,
             ForeColor = isDanger ? AccentRed : TextPrimary,
-            Padding = new Padding(12, 5, 12, 5),
+            Padding = new Padding(11, 4, 11, 4),
             Cursor = Cursors.Hand
         };
         btn.FlatAppearance.BorderSize = 1;
         btn.FlatAppearance.BorderColor = isDanger ? BorderDanger : BorderSubtle;
         btn.FlatAppearance.MouseOverBackColor = isDanger ? BgDangerHover : BgButtonHover;
-        btn.FlatAppearance.MouseDownBackColor = isDanger ? BgDanger : BgSelected;
+        btn.FlatAppearance.MouseDownBackColor = isDanger ? BgDanger : BgButtonPressed;
         return btn;
+    }
+
+    private static Icon? LoadEmbeddedAppIcon()
+    {
+        try
+        {
+            using Stream? stream = Assembly.GetExecutingAssembly().GetManifestResourceStream("DaemonSleeper.ico");
+            if (stream is not null)
+            {
+                return new Icon(stream);
+            }
+        }
+        catch
+        {
+            // Fallback gracefully if resource missing.
+        }
+
+        return null;
     }
 
     protected override void Dispose(bool disposing)
     {
         if (disposing)
         {
-            // Dispose cached row controls that may not currently be parented in _listHost.
             foreach (ProfileRowControl row in _rowCache.Values)
             {
                 if (row.Parent is null && !row.IsDisposed)
@@ -757,17 +839,18 @@ internal sealed partial class StatusForm : Form
                 _emptyStateLabel.Dispose();
             }
 
-            if (_uninstalledDividerLabel.Parent is null && !_uninstalledDividerLabel.IsDisposed)
+            if (_uninstalledDivider.Parent is null && !_uninstalledDivider.IsDisposed)
             {
-                _uninstalledDividerLabel.Dispose();
+                _uninstalledDivider.Dispose();
             }
         }
 
         base.Dispose(disposing);
 
-        if (disposing && !_fontsDisposed)
+        if (disposing && !_resourcesDisposed)
         {
-            _fontsDisposed = true;
+            _resourcesDisposed = true;
+            _appIcon?.Dispose();
             _boldButtonFont.Dispose();
             _badgeFont.Dispose();
             _warningFont.Dispose();
@@ -780,13 +863,6 @@ internal sealed partial class StatusForm : Form
             _baseFont.Dispose();
         }
     }
-
-    [LibraryImport("dwmapi.dll")]
-    private static partial int DwmSetWindowAttribute(
-        nint hwnd,
-        int dwAttribute,
-        ref int pvAttribute,
-        int cbAttribute);
 
     private sealed class DarkButton : Button
     {
@@ -807,9 +883,9 @@ internal sealed partial class StatusForm : Form
             }
 
             Graphics g = pevent.Graphics;
-            Color bg = _isDanger ? Color.FromArgb(40, 22, 28) : Color.FromArgb(27, 32, 44);
-            Color border = _isDanger ? Color.FromArgb(95, 45, 56) : Color.FromArgb(39, 47, 63);
-            Color textCol = _isDanger ? Color.FromArgb(148, 86, 96) : Color.FromArgb(116, 130, 152);
+            Color bg = _isDanger ? Color.FromArgb(40, 26, 26) : Color.FromArgb(34, 34, 34);
+            Color border = _isDanger ? Color.FromArgb(88, 44, 44) : Color.FromArgb(46, 46, 46);
+            Color textCol = _isDanger ? Color.FromArgb(136, 76, 74) : Color.FromArgb(104, 104, 104);
 
             using (var bgBrush = new SolidBrush(bg))
             {
@@ -831,12 +907,181 @@ internal sealed partial class StatusForm : Form
         }
     }
 
-    private sealed class DoubleBufferedPanel : Panel
+    private sealed class DarkCheckBox : Control
     {
-        public DoubleBufferedPanel()
+        private bool _checked;
+        private bool _hovered;
+
+        public event EventHandler? CheckedChanged;
+
+        public DarkCheckBox()
+        {
+            SetStyle(
+                ControlStyles.AllPaintingInWmPaint |
+                ControlStyles.OptimizedDoubleBuffer |
+                ControlStyles.UserPaint |
+                ControlStyles.ResizeRedraw,
+                true);
+            TabStop = true;
+            Cursor = Cursors.Hand;
+        }
+
+        [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+        public bool Checked
+        {
+            get => _checked;
+            set
+            {
+                if (_checked != value)
+                {
+                    _checked = value;
+                    Invalidate();
+                    CheckedChanged?.Invoke(this, EventArgs.Empty);
+                }
+            }
+        }
+
+        protected override void OnTextChanged(EventArgs e)
+        {
+            base.OnTextChanged(e);
+            if (AutoSize)
+            {
+                Size = GetPreferredSize(Size.Empty);
+            }
+
+            Invalidate();
+        }
+
+        protected override void OnFontChanged(EventArgs e)
+        {
+            base.OnFontChanged(e);
+            if (AutoSize)
+            {
+                Size = GetPreferredSize(Size.Empty);
+            }
+        }
+
+        public override Size GetPreferredSize(Size proposedSize)
+        {
+            int box = ScalePx(15);
+            int gap = ScalePx(7);
+            Size textSize = TextRenderer.MeasureText(
+                Text,
+                Font,
+                new Size(int.MaxValue, int.MaxValue),
+                TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix);
+            return new Size(box + gap + textSize.Width + ScalePx(2), Math.Max(box + ScalePx(4), textSize.Height + ScalePx(4)));
+        }
+
+        protected override void OnClick(EventArgs e)
+        {
+            base.OnClick(e);
+            Checked = !Checked;
+        }
+
+        protected override void OnKeyDown(KeyEventArgs e)
+        {
+            base.OnKeyDown(e);
+            if (e.KeyCode is Keys.Space or Keys.Enter)
+            {
+                e.Handled = true;
+                Checked = !Checked;
+            }
+        }
+
+        protected override void OnMouseEnter(EventArgs e)
+        {
+            base.OnMouseEnter(e);
+            _hovered = true;
+            Invalidate();
+        }
+
+        protected override void OnMouseLeave(EventArgs e)
+        {
+            base.OnMouseLeave(e);
+            _hovered = false;
+            Invalidate();
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            Graphics g = e.Graphics;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+
+            using (var bgBrush = new SolidBrush(BackColor))
+            {
+                g.FillRectangle(bgBrush, ClientRectangle);
+            }
+
+            int box = ScalePx(15);
+            int boxY = (Height - box) / 2;
+            var boxRect = new Rectangle(1, boxY, box - 1, box - 1);
+
+            using GraphicsPath path = CreateRoundedBox(boxRect, ScalePx(3));
+            if (_checked)
+            {
+                using var fill = new SolidBrush(AccentBlue);
+                g.FillPath(fill, path);
+
+                using var checkPen = new Pen(Color.FromArgb(20, 20, 20), Math.Max(1.6f, DeviceDpi / 64f))
+                {
+                    StartCap = LineCap.Round,
+                    EndCap = LineCap.Round,
+                    LineJoin = LineJoin.Round
+                };
+                PointF p1 = new(boxRect.Left + boxRect.Width * 0.24f, boxRect.Top + boxRect.Height * 0.52f);
+                PointF p2 = new(boxRect.Left + boxRect.Width * 0.44f, boxRect.Top + boxRect.Height * 0.72f);
+                PointF p3 = new(boxRect.Left + boxRect.Width * 0.78f, boxRect.Top + boxRect.Height * 0.30f);
+                g.DrawLines(checkPen, [p1, p2, p3]);
+            }
+            else
+            {
+                Color fillCol = _hovered ? BgButtonHover : BgSurface;
+                Color borderCol = _hovered ? Color.FromArgb(165, 165, 165) : Color.FromArgb(118, 118, 118);
+                using var fill = new SolidBrush(fillCol);
+                using var border = new Pen(borderCol, 1.1f);
+                g.FillPath(fill, path);
+                g.DrawPath(border, path);
+            }
+
+            int textX = box + ScalePx(7);
+            var textRect = new Rectangle(textX, 0, Math.Max(10, Width - textX), Height);
+            TextRenderer.DrawText(
+                g,
+                Text,
+                Font,
+                textRect,
+                _hovered ? TextPrimary : ForeColor,
+                TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
+        }
+
+        private int ScalePx(int px) => (int)Math.Round(px * (DeviceDpi / 96f));
+
+        private static GraphicsPath CreateRoundedBox(Rectangle r, int radius)
+        {
+            int d = Math.Max(2, radius * 2);
+            var path = new GraphicsPath();
+            path.AddArc(r.Left, r.Top, d, d, 180, 90);
+            path.AddArc(r.Right - d, r.Top, d, d, 270, 90);
+            path.AddArc(r.Right - d, r.Bottom - d, d, d, 0, 90);
+            path.AddArc(r.Left, r.Bottom - d, d, d, 90, 90);
+            path.CloseFigure();
+            return path;
+        }
+    }
+
+    private sealed class DarkScrollPanel : Panel
+    {
+        public DarkScrollPanel()
         {
             DoubleBuffered = true;
             ResizeRedraw = true;
+        }
+
+        protected override void OnHandleCreated(EventArgs e)
+        {
+            base.OnHandleCreated(e);
+            NativeDarkChrome.ApplyDarkExplorerTheme(Handle);
         }
     }
 
@@ -860,14 +1105,97 @@ internal sealed partial class StatusForm : Form
         }
     }
 
+    private sealed class SectionDividerControl : Control
+    {
+        private readonly Font _font;
+        private readonly Color _textColor;
+        private readonly Color _lineColor;
+        private string _title = string.Empty;
+
+        public SectionDividerControl(Font font, Color textColor, Color lineColor, Color backColor)
+        {
+            _font = font;
+            _textColor = textColor;
+            _lineColor = lineColor;
+            BackColor = backColor;
+            SetStyle(
+                ControlStyles.AllPaintingInWmPaint |
+                ControlStyles.OptimizedDoubleBuffer |
+                ControlStyles.UserPaint |
+                ControlStyles.ResizeRedraw,
+                true);
+        }
+
+        [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+        public string Title
+        {
+            get => _title;
+            set
+            {
+                if (!string.Equals(_title, value, StringComparison.Ordinal))
+                {
+                    _title = value;
+                    Invalidate();
+                }
+            }
+        }
+
+        public int PreferredDividerHeight
+        {
+            get
+            {
+                int textH = TextRenderer.MeasureText(
+                    "Ag",
+                    _font,
+                    new Size(int.MaxValue, int.MaxValue),
+                    TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix).Height;
+                return textH + (int)Math.Round(10 * (DeviceDpi / 96f));
+            }
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            Graphics g = e.Graphics;
+            using (var bgBrush = new SolidBrush(BackColor))
+            {
+                g.FillRectangle(bgBrush, ClientRectangle);
+            }
+
+            Size textSize = TextRenderer.MeasureText(
+                g,
+                _title,
+                _font,
+                new Size(Math.Max(60, Width - 8), Height),
+                TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix);
+
+            int padX = (int)Math.Round(2 * (DeviceDpi / 96f));
+            var textRect = new Rectangle(padX, 0, textSize.Width + padX, Height);
+            TextRenderer.DrawText(
+                g,
+                _title,
+                _font,
+                textRect,
+                _textColor,
+                TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
+
+            int lineStart = textRect.Right + (int)Math.Round(8 * (DeviceDpi / 96f));
+            int lineY = Height / 2;
+            if (lineStart < Width - 2)
+            {
+                using var pen = new Pen(_lineColor, 1f);
+                g.DrawLine(pen, lineStart, lineY, Width - 2, lineY);
+            }
+        }
+    }
+
     private sealed class ProfileRowControl : Panel
     {
-        private const int BaseLeftToggleAreaWidth = 58;
-        private const int BaseRightMetricsWidth = 148;
-        private const int BaseMiddleRightGap = 14;
-        private const int BaseHorizontalPadding = 12;
-        private const int BaseVerticalPadding = 10;
-        private const int BaseTitleWarningGap = 4;
+        private const int BaseLeftToggleAreaWidth = 50;
+        private const int BaseRightMetricsWidth = 136;
+        private const int BaseMiddleRightGap = 12;
+        private const int BaseHorizontalPadding = 11;
+        private const int BaseVerticalPadding = 6;
+        private const int BaseTitleWarningGap = 2;
 
         private readonly Font _appNameFont;
         private readonly Font _warningFont;
@@ -878,6 +1206,7 @@ internal sealed partial class StatusForm : Form
 
         private ProfileStatusDto? _profile;
         private bool _selected;
+        private bool _hovered;
         private bool _interactive;
 
         public ProfileRowControl(
@@ -899,7 +1228,7 @@ internal sealed partial class StatusForm : Form
 
             _toggle = new ToggleSwitch
             {
-                Size = new Size(40, 22),
+                Size = new Size(38, 20),
                 Location = new Point(BaseHorizontalPadding, BaseVerticalPadding + 2)
             };
             _toggle.Toggled += (_, nextChecked) =>
@@ -917,6 +1246,18 @@ internal sealed partial class StatusForm : Form
                 {
                     _onSelect(_profile.Id);
                 }
+            };
+            MouseEnter += (_, _) =>
+            {
+                _hovered = true;
+                BackColor = GetCurrentBackColor();
+                Invalidate();
+            };
+            MouseLeave += (_, _) =>
+            {
+                _hovered = false;
+                BackColor = GetCurrentBackColor();
+                Invalidate();
             };
         }
 
@@ -953,7 +1294,7 @@ internal sealed partial class StatusForm : Form
             int titleWarningGap = ScalePx(BaseTitleWarningGap);
             int middleWidth = GetMiddleWidth(totalWidth);
             int titleHeight = MeasureSingleLineHeight(_appNameFont);
-            int rightMetricsHeight = MeasureSingleLineHeight(_badgeFont) + ScalePx(4) + MeasureSingleLineHeight(_warningFont);
+            int rightMetricsHeight = MeasureSingleLineHeight(_badgeFont) + ScalePx(2) + MeasureSingleLineHeight(_warningFont);
 
             string warning = GetWarningText();
             Size warningSize = TextRenderer.MeasureText(
@@ -962,9 +1303,9 @@ internal sealed partial class StatusForm : Form
                 new Size(middleWidth, int.MaxValue),
                 TextFormatFlags.WordBreak | TextFormatFlags.TextBoxControl | TextFormatFlags.NoPrefix);
 
-            int middleHeight = titleHeight + titleWarningGap + warningSize.Height + ScalePx(4);
+            int middleHeight = titleHeight + titleWarningGap + warningSize.Height + ScalePx(1);
             int contentHeight = verticalPadding + Math.Max(middleHeight, rightMetricsHeight) + verticalPadding;
-            return Math.Max(ScalePx(78), contentHeight);
+            return Math.Max(ScalePx(48), contentHeight);
         }
 
         private int GetMiddleWidth(int totalWidth) =>
@@ -980,7 +1321,7 @@ internal sealed partial class StatusForm : Form
             base.OnLayout(levent);
             int hPad = ScalePx(BaseHorizontalPadding);
             int vPad = ScalePx(BaseVerticalPadding);
-            _toggle.Size = new Size(ScalePx(40), ScalePx(22));
+            _toggle.Size = new Size(ScalePx(38), ScalePx(20));
             _toggle.Location = new Point(hPad, Math.Max(vPad, (Height - _toggle.Height) / 2));
         }
 
@@ -1016,12 +1357,11 @@ internal sealed partial class StatusForm : Form
             int titleHeight = MeasureSingleLineHeight(_appNameFont);
             int titleWarningGap = ScalePx(BaseTitleWarningGap);
 
-            // Title
             Color titleColor = _profile.IsInstalled
                 ? (_profile.Enabled ? TextPrimary : TextSecondary)
                 : TextSecondary;
 
-            var titleRect = new Rectangle(middleX, vPad, middleWidth, titleHeight + ScalePx(2));
+            var titleRect = new Rectangle(middleX, vPad, middleWidth, titleHeight + ScalePx(1));
             TextRenderer.DrawText(
                 g,
                 _profile.DisplayName,
@@ -1030,14 +1370,13 @@ internal sealed partial class StatusForm : Form
                 titleColor,
                 TextFormatFlags.Left | TextFormatFlags.Top | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
 
-            // Inline 1-sentence uiWarning
             int warningY = vPad + titleHeight + titleWarningGap;
             string warningText = GetWarningText();
             var warningRect = new Rectangle(
                 middleX,
                 warningY,
                 middleWidth,
-                Math.Max(ScalePx(32), Height - warningY - vPad + ScalePx(2)));
+                Math.Max(ScalePx(18), Height - warningY - vPad + ScalePx(2)));
             TextRenderer.DrawText(
                 g,
                 warningText,
@@ -1046,12 +1385,15 @@ internal sealed partial class StatusForm : Form
                 _profile.IsInstalled ? TextSecondary : TextMuted,
                 TextFormatFlags.Left | TextFormatFlags.Top | TextFormatFlags.WordBreak | TextFormatFlags.TextBoxControl | TextFormatFlags.NoPrefix);
 
-            // Right column: state pill + freed RAM readout
-            string stateText = TrayApplicationContext.FormatProfileState(_profile);
+            // Right column: vertically balanced state label + RAM saved readout
+            string stateText = UiDisplayHelpers.FormatProfileState(_profile);
             Color stateColor = ResolveStateColor(_profile);
-            int stateHeight = MeasureSingleLineHeight(_badgeFont) + ScalePx(2);
+            int stateHeight = MeasureSingleLineHeight(_badgeFont) + ScalePx(1);
+            int ramHeight = MeasureSingleLineHeight(_warningFont) + ScalePx(1);
+            int rightGap = ScalePx(2);
+            int rightTop = Math.Max(vPad, (Height - (stateHeight + rightGap + ramHeight)) / 2);
 
-            var stateRect = new Rectangle(rightX, vPad + ScalePx(1), rightMetricsWidth, stateHeight);
+            var stateRect = new Rectangle(rightX, rightTop, rightMetricsWidth, stateHeight);
             TextRenderer.DrawText(
                 g,
                 stateText,
@@ -1060,13 +1402,12 @@ internal sealed partial class StatusForm : Form
                 stateColor,
                 TextFormatFlags.Right | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
 
-            string ramText = _profile.SessionFreedBytes > 0
-                ? $"{TrayApplicationContext.FormatMegabytes(_profile.SessionFreedBytes)} freed"
-                : (_profile.IsInstalled ? $"{TrayApplicationContext.FormatMegabytes(0)} freed" : "Not Installed");
-            Color ramColor = _profile.SessionFreedBytes > 0 ? AccentEmerald : TextMuted;
-            int ramHeight = MeasureSingleLineHeight(_warningFont) + ScalePx(2);
+            string ramText = _profile.RamSavedBytes > 0
+                ? $"{UiDisplayHelpers.FormatMegabytes(_profile.RamSavedBytes)} saved"
+                : (_profile.IsInstalled ? $"{UiDisplayHelpers.FormatMegabytes(0)} saved" : "Not Installed");
+            Color ramColor = _profile.RamSavedBytes > 0 ? AccentGreen : TextMuted;
 
-            var ramRect = new Rectangle(rightX, vPad + stateHeight + ScalePx(4), rightMetricsWidth, ramHeight);
+            var ramRect = new Rectangle(rightX, rightTop + stateHeight + rightGap, rightMetricsWidth, ramHeight);
             TextRenderer.DrawText(
                 g,
                 ramText,
@@ -1093,6 +1434,11 @@ internal sealed partial class StatusForm : Form
                 return BgSelected;
             }
 
+            if (_hovered)
+            {
+                return BgSurfaceHover;
+            }
+
             return _profile is not null && !_profile.IsInstalled ? BgSurfaceMuted : BgSurface;
         }
 
@@ -1101,6 +1447,11 @@ internal sealed partial class StatusForm : Form
             if (!profile.Enabled || profile.State.Equals("Disabled", StringComparison.OrdinalIgnoreCase))
             {
                 return TextMuted;
+            }
+
+            if (!profile.IsInstalled)
+            {
+                return TextSecondary;
             }
 
             if (profile.State.Equals("LoopBroken", StringComparison.OrdinalIgnoreCase))
@@ -1117,10 +1468,10 @@ internal sealed partial class StatusForm : Form
 
             if (profile.State.Equals("Awake", StringComparison.OrdinalIgnoreCase))
             {
-                return AccentSky;
+                return AccentBlue;
             }
 
-            return AccentEmerald;
+            return AccentGreen;
         }
     }
 
@@ -1183,37 +1534,42 @@ internal sealed partial class StatusForm : Form
             g.SmoothingMode = SmoothingMode.AntiAlias;
 
             int h = Math.Max(16, Height - 2);
-            int w = Math.Max(h + 12, Width - 2);
+            int w = Math.Max(h + 14, Width - 2);
             var trackRect = new Rectangle(1, 1, w, h);
 
-            Color trackColor = _checked
-                ? (_muted ? Color.FromArgb(14, 116, 86) : AccentEmerald)
-                : Color.FromArgb(51, 65, 85);
-
-            if (!_interactive)
+            if (_checked)
             {
-                trackColor = Color.FromArgb(40, 48, 63);
-            }
+                Color trackColor = !_interactive
+                    ? Color.FromArgb(62, 74, 82)
+                    : (_muted ? Color.FromArgb(46, 98, 124) : AccentBlue);
 
-            using (GraphicsPath path = CreateRoundedRect(trackRect, h / 2))
-            using (var trackBrush = new SolidBrush(trackColor))
-            {
+                using GraphicsPath path = CreateRoundedRect(trackRect, h / 2);
+                using var trackBrush = new SolidBrush(trackColor);
                 g.FillPath(trackBrush, path);
+            }
+            else
+            {
+                Color fillColor = Color.FromArgb(30, 30, 30);
+                Color outlineColor = _interactive
+                    ? Color.FromArgb(138, 138, 138)
+                    : Color.FromArgb(72, 72, 72);
+
+                using GraphicsPath path = CreateRoundedRect(trackRect, h / 2);
+                using var fillBrush = new SolidBrush(fillColor);
+                using var outlinePen = new Pen(outlineColor, 1.25f);
+                g.FillPath(fillBrush, path);
+                g.DrawPath(outlinePen, path);
             }
 
             int knobSize = h - 6;
             int knobX = _checked ? trackRect.Right - knobSize - 3 : trackRect.Left + 3;
             int knobY = trackRect.Top + 3;
-            Color knobColor = _checked ? Color.White : Color.FromArgb(203, 213, 225);
-            if (!_interactive)
-            {
-                knobColor = Color.FromArgb(120, 132, 152);
-            }
+            Color knobColor = _checked
+                ? (_interactive ? Color.FromArgb(20, 20, 20) : Color.FromArgb(160, 160, 160))
+                : (_interactive ? Color.FromArgb(204, 204, 204) : Color.FromArgb(110, 110, 110));
 
-            using (var knobBrush = new SolidBrush(knobColor))
-            {
-                g.FillEllipse(knobBrush, knobX, knobY, knobSize, knobSize);
-            }
+            using var knobBrush = new SolidBrush(knobColor);
+            g.FillEllipse(knobBrush, knobX, knobY, knobSize, knobSize);
         }
 
         private static GraphicsPath CreateRoundedRect(Rectangle bounds, int radius)

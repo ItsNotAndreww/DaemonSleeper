@@ -7,7 +7,7 @@ using DaemonSleeper.Core.Safety;
 using DaemonSleeper.Core.Serialization;
 using DaemonSleeper.Core.State;
 using DaemonSleeper.Service;
-using DaemonSleeper.Tray;
+using DaemonSleeper.UI;
 
 namespace DaemonSleeper.Tests;
 
@@ -609,7 +609,7 @@ public sealed class Phase3EngineAndProfilesTests : IDisposable
                 {
                     DryRun = false,
                     ServerTimestampUtc = DateTimeOffset.UtcNow,
-                    TotalSessionFreedBytes = 96UL * 1024 * 1024,
+                    TotalRamSavedBytes = 96UL * 1024 * 1024,
                     Profiles =
                     [
                         new ProfileStatusDto
@@ -621,7 +621,7 @@ public sealed class Phase3EngineAndProfilesTests : IDisposable
                             IsInstalled = true,
                             UiWarning = "Pauses Adobe background sync.",
                             State = "Sleeping",
-                            SessionFreedBytes = 96UL * 1024 * 1024
+                            RamSavedBytes = 96UL * 1024 * 1024
                         },
                         new ProfileStatusDto
                         {
@@ -677,6 +677,250 @@ public sealed class Phase3EngineAndProfilesTests : IDisposable
         thread.Join();
 
         Assert.Null(threadEx);
+    }
+
+    [Fact]
+    public async Task SleepExecutor_SkipsAutoSleep_WhenProfileIsNotInstalled_ButAllowsExplicitManualSleep()
+    {
+        var profile = new SuiteProfile
+        {
+            Id = "uninstalled-test",
+            DisplayName = "Uninstalled Test",
+            TriggerProcesses = [new TriggerProcessSpec { ExecutableName = "GhostApp.exe" }],
+            ManagedServices = [new ManagedServiceSpec { Name = "GhostSvc", StartOnWake = true }],
+            ManagedProcesses = [new ManagedProcessSpec { ExecutableName = "GhostHelper.exe", RequireIoIdle = false }]
+        };
+
+        var events = new List<string>();
+        var fakeScm = new FakeServiceControlManager(events);
+        fakeScm.Services["GhostSvc"] = new ServiceConfigInfo(
+            ServiceOperationStatus.Success,
+            ServiceStartMode.Automatic,
+            false,
+            ServiceControlManager.ServiceRunning);
+
+        var baselineStore = new BaselineStore(_baselinePath);
+        var running = new Dictionary<uint, string> { [700] = "GhostHelper.exe" };
+
+        // Auto-sleep when isInstalled == false MUST skip without touching SCM or terminating any process.
+        SleepExecutionResult autoResult = await SleepExecutor.ExecuteAsync(
+            profile: profile,
+            dryRun: false,
+            scm: fakeScm,
+            baselineStore: baselineStore,
+            getRunningProcesses: () => running,
+            queryFullImagePath: _ => null,
+            terminateProcess: (pid, exe, _) =>
+            {
+                events.Add($"KILL:{exe}:{pid}");
+                return new ProcessTerminationOutcome(Terminated: true, FreedBytes: 50UL * 1024 * 1024);
+            },
+            shouldContinue: () => true,
+            isInstalled: false,
+            isManual: false);
+
+        Assert.Equal(0, autoResult.TerminatedCount);
+        Assert.Equal(0UL, autoResult.FreedBytes);
+        Assert.Empty(events);
+
+        // Explicit manual sleep (isManual: true) is still permitted when user explicitly triggers it.
+        SleepExecutionResult manualResult = await SleepExecutor.ExecuteAsync(
+            profile: profile,
+            dryRun: false,
+            scm: fakeScm,
+            baselineStore: baselineStore,
+            getRunningProcesses: () => running,
+            queryFullImagePath: _ => null,
+            terminateProcess: (pid, exe, _) =>
+            {
+                events.Add($"KILL:{exe}:{pid}");
+                return new ProcessTerminationOutcome(Terminated: true, FreedBytes: 50UL * 1024 * 1024);
+            },
+            shouldContinue: () => true,
+            isInstalled: false,
+            isManual: true);
+
+        Assert.Equal(1, manualResult.TerminatedCount);
+        Assert.Equal(50UL * 1024 * 1024, manualResult.FreedBytes);
+        Assert.Contains("KILL:GhostHelper.exe:700", events);
+    }
+
+    [Fact]
+    public async Task SleeperWorker_NotInstalledProfileSkippedOnAutoSleep_AndRamTotalsCountOnlySleepingProfiles()
+    {
+        string profilesDir = Path.Combine(_tempDir, "profiles");
+        Directory.CreateDirectory(profilesDir);
+
+        File.WriteAllText(
+            Path.Combine(profilesDir, "installed-app.json"),
+            """
+            {
+              "id": "installed-app",
+              "displayName": "Installed App",
+              "defaultEnabled": true,
+              "cooldownSeconds": 60,
+              "uiWarning": "Test installed profile.",
+              "detectServices": ["InstalledSvc"],
+              "detectPaths": [],
+              "triggerProcesses": ["InstalledMain.exe"],
+              "managedServices": [{ "name": "InstalledSvc", "startOnWake": true }],
+              "managedProcesses": [{ "executableName": "InstalledHelper.exe", "requireIoIdle": false }]
+            }
+            """);
+
+        File.WriteAllText(
+            Path.Combine(profilesDir, "uninstalled-app.json"),
+            """
+            {
+              "id": "uninstalled-app",
+              "displayName": "Uninstalled App",
+              "defaultEnabled": true,
+              "cooldownSeconds": 60,
+              "uiWarning": "Test uninstalled profile.",
+              "detectServices": ["MissingSvc"],
+              "detectPaths": ["Z:\\NonExistent\\DaemonSleeperTestPath"],
+              "triggerProcesses": ["MissingMain.exe"],
+              "managedServices": [{ "name": "MissingSvc", "startOnWake": false }],
+              "managedProcesses": [{ "executableName": "MissingHelper.exe", "requireIoIdle": false }]
+            }
+            """);
+
+        var events = new List<string>();
+        var fakeScm = new FakeServiceControlManager(events);
+        fakeScm.Services["InstalledSvc"] = new ServiceConfigInfo(
+            ServiceOperationStatus.Success,
+            ServiceStartMode.Automatic,
+            false,
+            ServiceControlManager.ServiceRunning);
+
+        var baselineStore = new BaselineStore(_baselinePath);
+        var settingsStore = new SettingsStore(Path.Combine(_tempDir, "settings.json"));
+        using var etw = new EtwProcessWatcher();
+        using var lifetime = new FakeHostApplicationLifetime();
+
+        var runningProcesses = new Dictionary<uint, string>
+        {
+            [101] = "InstalledHelper.exe",
+            [202] = "MissingHelper.exe"
+        };
+        ulong nextTerminatedBytes = 128UL * 1024 * 1024;
+
+        using var worker = new SleeperWorker(
+            new SleeperOptions(DryRun: false, ConsoleMode: true, ProfilesDirectory: profilesDir),
+            baselineStore,
+            settingsStore,
+            fakeScm,
+            new IoGuard(),
+            etw,
+            lifetime,
+            Microsoft.Extensions.Logging.Abstractions.NullLogger<SleeperWorker>.Instance,
+            getRunningProcesses: () => new Dictionary<uint, string>(runningProcesses),
+            terminateProcess: (pid, exe, _) =>
+            {
+                events.Add($"KILL:{exe}:{pid}");
+                return new ProcessTerminationOutcome(Terminated: true, FreedBytes: nextTerminatedBytes);
+            });
+
+        worker.LoadProfiles();
+
+        // Startup snapshot has background helper processes for BOTH profiles (no triggers running).
+        worker.InitializeProfilesFromSnapshot(runningProcesses);
+
+        ServiceStatusSnapshot initial = worker.GetStatusSnapshot();
+        ProfileStatusDto installedDto = Assert.Single(initial.Profiles, p => p.Id == "installed-app");
+        ProfileStatusDto uninstalledDto = Assert.Single(initial.Profiles, p => p.Id == "uninstalled-app");
+
+        Assert.True(installedDto.IsInstalled);
+        Assert.Equal("Cooldown", installedDto.State);
+        Assert.Equal(0UL, installedDto.RamSavedBytes);
+
+        // Uninstalled profile MUST NOT enter Cooldown or schedule auto-sleep on startup!
+        Assert.False(uninstalledDto.IsInstalled);
+        Assert.Equal("Sleeping", uninstalledDto.State);
+        Assert.Equal(0UL, uninstalledDto.RamSavedBytes);
+
+        // ETW managed-process events for the uninstalled profile must be ignored (no Cooldown, no LoopBroken, no kills).
+        for (uint pid = 300; pid < 305; pid++)
+        {
+            worker.OnProcessStarted(pid, "MissingHelper.exe");
+        }
+
+        ServiceStatusSnapshot afterUninstalledEtw = worker.GetStatusSnapshot();
+        ProfileStatusDto uninstalledAfter = Assert.Single(afterUninstalledEtw.Profiles, p => p.Id == "uninstalled-app");
+        Assert.Equal("Sleeping", uninstalledAfter.State);
+        Assert.Equal(0UL, uninstalledAfter.RamSavedBytes);
+        Assert.DoesNotContain(events, e => e.Contains("Missing", StringComparison.OrdinalIgnoreCase));
+
+        // Cooldown expires for installed-app -> real auto-sleep pass frees 128 MB while Sleeping.
+        DateTimeOffset afterCooldown1 = DateTimeOffset.UtcNow.AddSeconds(65);
+        worker.TickProfiles(afterCooldown1, CancellationToken.None);
+        await worker.DrainProfilesAsync(cancelFirst: false, TimeSpan.FromSeconds(5));
+
+        ServiceStatusSnapshot whileSleeping = worker.GetStatusSnapshot();
+        Assert.Equal("Sleeping", Assert.Single(whileSleeping.Profiles, p => p.Id == "installed-app").State);
+        Assert.Equal(128UL * 1024 * 1024, whileSleeping.TotalRamSavedBytes);
+        Assert.Equal(128UL * 1024 * 1024, Assert.Single(whileSleeping.Profiles, p => p.Id == "installed-app").RamSavedBytes);
+        Assert.DoesNotContain(events, e => e.Contains("Missing", StringComparison.OrdinalIgnoreCase));
+
+        // Respawn of InstalledHelper.exe -> transitions Sleeping -> Cooldown -> RamSavedBytes MUST immediately reset to 0!
+        worker.OnProcessStarted(401, "InstalledHelper.exe");
+        ServiceStatusSnapshot duringCooldown = worker.GetStatusSnapshot();
+        Assert.Equal("Cooldown", Assert.Single(duringCooldown.Profiles, p => p.Id == "installed-app").State);
+        Assert.Equal(0UL, Assert.Single(duringCooldown.Profiles, p => p.Id == "installed-app").RamSavedBytes);
+        Assert.Equal(0UL, duringCooldown.TotalRamSavedBytes);
+
+        // Second sleep pass frees 64 MB -> must replace (64 MB), NOT accumulate (192 MB).
+        nextTerminatedBytes = 64UL * 1024 * 1024;
+        worker.TickProfiles(DateTimeOffset.UtcNow.AddSeconds(65), CancellationToken.None);
+        await worker.DrainProfilesAsync(cancelFirst: false, TimeSpan.FromSeconds(5));
+        ServiceStatusSnapshot afterSecondSleep = worker.GetStatusSnapshot();
+        Assert.Equal(64UL * 1024 * 1024, afterSecondSleep.TotalRamSavedBytes);
+        Assert.Equal(64UL * 1024 * 1024, Assert.Single(afterSecondSleep.Profiles, p => p.Id == "installed-app").RamSavedBytes);
+
+        // Manual Wake -> resets RamSavedBytes to 0 immediately.
+        IpcResponse wakeResp = await worker.ManualWakeAsync("installed-app", CancellationToken.None);
+        Assert.True(wakeResp.Ok);
+        Assert.Equal("Awake", Assert.Single(wakeResp.Status!.Profiles, p => p.Id == "installed-app").State);
+        Assert.Equal(0UL, Assert.Single(wakeResp.Status.Profiles, p => p.Id == "installed-app").RamSavedBytes);
+        Assert.Equal(0UL, wakeResp.Status.TotalRamSavedBytes);
+
+        // Manual Sleep (90 MB) followed by SetProfileEnabled(false) -> resets RamSavedBytes to 0.
+        nextTerminatedBytes = 90UL * 1024 * 1024;
+        IpcResponse sleepResp = await worker.ManualSleepAsync("installed-app", CancellationToken.None);
+        Assert.True(sleepResp.Ok);
+        await worker.DrainProfilesAsync(cancelFirst: false, TimeSpan.FromSeconds(5));
+        Assert.Equal(90UL * 1024 * 1024, worker.GetStatusSnapshot().TotalRamSavedBytes);
+
+        IpcResponse disableResp = await worker.SetProfileEnabledAsync("installed-app", enabled: false, CancellationToken.None);
+        Assert.True(disableResp.Ok);
+        Assert.Equal("Disabled", Assert.Single(disableResp.Status!.Profiles, p => p.Id == "installed-app").State);
+        Assert.Equal(0UL, Assert.Single(disableResp.Status.Profiles, p => p.Id == "installed-app").RamSavedBytes);
+        Assert.Equal(0UL, disableResp.Status.TotalRamSavedBytes);
+
+        // Re-enable, sleep again (75 MB), then Restore All -> disables all profiles and resets RamSavedBytes to 0.
+        IpcResponse reEnableResp = await worker.SetProfileEnabledAsync("installed-app", enabled: true, CancellationToken.None);
+        Assert.True(reEnableResp.Ok);
+        nextTerminatedBytes = 75UL * 1024 * 1024;
+        IpcResponse sleepAgainResp = await worker.ManualSleepAsync("installed-app", CancellationToken.None);
+        Assert.True(sleepAgainResp.Ok);
+        await worker.DrainProfilesAsync(cancelFirst: false, TimeSpan.FromSeconds(5));
+        Assert.Equal(75UL * 1024 * 1024, worker.GetStatusSnapshot().TotalRamSavedBytes);
+
+        IpcResponse restoreResp = await worker.RestoreAllInPlaceAsync(CancellationToken.None);
+        Assert.True(restoreResp.Ok);
+        Assert.Equal("Disabled", Assert.Single(restoreResp.Status!.Profiles, p => p.Id == "installed-app").State);
+        Assert.Equal(0UL, Assert.Single(restoreResp.Status.Profiles, p => p.Id == "installed-app").RamSavedBytes);
+        Assert.Equal(0UL, restoreResp.Status.TotalRamSavedBytes);
+    }
+
+    private sealed class FakeHostApplicationLifetime : Microsoft.Extensions.Hosting.IHostApplicationLifetime, IDisposable
+    {
+        private readonly CancellationTokenSource _stopping = new();
+        public CancellationToken ApplicationStarted => CancellationToken.None;
+        public CancellationToken ApplicationStopping => _stopping.Token;
+        public CancellationToken ApplicationStopped => CancellationToken.None;
+        public void StopApplication() => _stopping.Cancel();
+        public void Dispose() => _stopping.Dispose();
     }
 
     private sealed class FakeServiceControlManager(List<string> events) : IServiceControlManager

@@ -1,10 +1,9 @@
 using System.IO.Pipes;
 using System.Security.Principal;
 using System.Text.Json;
-using DaemonSleeper.Core.Ipc;
 using DaemonSleeper.Core.Serialization;
 
-namespace DaemonSleeper.Tray.Ipc;
+namespace DaemonSleeper.Core.Ipc;
 
 public readonly record struct IpcClientResult(
     bool ServiceOnline,

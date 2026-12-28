@@ -6,6 +6,7 @@ using System.Text.Json;
 using DaemonSleeper.Core.Models;
 using DaemonSleeper.Core.Native;
 using DaemonSleeper.Core.Serialization;
+using DaemonSleeper.Tray;
 
 namespace DaemonSleeper.Tests;
 
@@ -247,5 +248,66 @@ public sealed class NativeStructLayoutTests
         watcher.Dispose();
 
         Assert.Throws<ObjectDisposedException>(() => watcher.Start());
+    }
+
+    [Fact]
+    public void NativeTrayStructs_MatchExactWindowsX64AbiSizesAndOffsets()
+    {
+        Assert.True(Environment.Is64BitProcess, "DaemonSleeper targets x64 only.");
+
+        Assert.Equal(976, Unsafe.SizeOf<NativeTrayInterop.NOTIFYICONDATAW>());
+        Assert.Equal(8, (int)Marshal.OffsetOf<NativeTrayInterop.NOTIFYICONDATAW>(nameof(NativeTrayInterop.NOTIFYICONDATAW.hWnd)));
+        Assert.Equal(32, (int)Marshal.OffsetOf<NativeTrayInterop.NOTIFYICONDATAW>(nameof(NativeTrayInterop.NOTIFYICONDATAW.hIcon)));
+        Assert.Equal(40, (int)Marshal.OffsetOf<NativeTrayInterop.NOTIFYICONDATAW>(nameof(NativeTrayInterop.NOTIFYICONDATAW.szTip)));
+        Assert.Equal(296, (int)Marshal.OffsetOf<NativeTrayInterop.NOTIFYICONDATAW>(nameof(NativeTrayInterop.NOTIFYICONDATAW.dwState)));
+        Assert.Equal(304, (int)Marshal.OffsetOf<NativeTrayInterop.NOTIFYICONDATAW>(nameof(NativeTrayInterop.NOTIFYICONDATAW.szInfo)));
+        Assert.Equal(816, (int)Marshal.OffsetOf<NativeTrayInterop.NOTIFYICONDATAW>(nameof(NativeTrayInterop.NOTIFYICONDATAW.uTimeoutOrVersion)));
+        Assert.Equal(820, (int)Marshal.OffsetOf<NativeTrayInterop.NOTIFYICONDATAW>(nameof(NativeTrayInterop.NOTIFYICONDATAW.szInfoTitle)));
+        Assert.Equal(948, (int)Marshal.OffsetOf<NativeTrayInterop.NOTIFYICONDATAW>(nameof(NativeTrayInterop.NOTIFYICONDATAW.dwInfoFlags)));
+        Assert.Equal(952, (int)Marshal.OffsetOf<NativeTrayInterop.NOTIFYICONDATAW>(nameof(NativeTrayInterop.NOTIFYICONDATAW.guidItem)));
+        Assert.Equal(968, (int)Marshal.OffsetOf<NativeTrayInterop.NOTIFYICONDATAW>(nameof(NativeTrayInterop.NOTIFYICONDATAW.hBalloonIcon)));
+
+        Assert.Equal(80, Unsafe.SizeOf<NativeTrayInterop.WNDCLASSEXW>());
+        Assert.Equal(48, Unsafe.SizeOf<NativeTrayInterop.MSG>());
+        Assert.Equal(32, Unsafe.SizeOf<NativeTrayInterop.ICONINFO>());
+        Assert.Equal(124, Unsafe.SizeOf<NativeTrayInterop.BITMAPV5HEADER>());
+    }
+
+    [Fact]
+    public void TrayIconFactory_CreatesValidHiconsForAllStates_AndAppIcoHasFivePngFrames()
+    {
+        foreach (TrayVisualState state in Enum.GetValues<TrayVisualState>())
+        {
+            nint hIcon = TrayIconFactory.CreateTrayIcon(16, state);
+            Assert.NotEqual(0, hIcon);
+            Assert.True(NativeTrayInterop.DestroyIcon(hIcon));
+        }
+
+        string icoPath = Path.GetFullPath(
+            Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "..", "assets", "DaemonSleeper.ico"));
+        Assert.True(File.Exists(icoPath), $"Expected app icon at {icoPath}");
+
+        byte[] ico = File.ReadAllBytes(icoPath);
+        Assert.True(ico.Length > 6 + 16 * 5);
+        Assert.Equal(0, BitConverter.ToUInt16(ico, 0));
+        Assert.Equal(1, BitConverter.ToUInt16(ico, 2)); // ICO type
+        ushort count = BitConverter.ToUInt16(ico, 4);
+        Assert.Equal(5, count);
+
+        int[] expectedSizes = [16, 24, 32, 48, 256];
+        byte[] pngSig = [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A];
+        for (int i = 0; i < count; i++)
+        {
+            int entryOffset = 6 + i * 16;
+            int w = ico[entryOffset] == 0 ? 256 : ico[entryOffset];
+            int h = ico[entryOffset + 1] == 0 ? 256 : ico[entryOffset + 1];
+            uint dataSize = BitConverter.ToUInt32(ico, entryOffset + 8);
+            uint dataOffset = BitConverter.ToUInt32(ico, entryOffset + 12);
+
+            Assert.Equal(expectedSizes[i], w);
+            Assert.Equal(expectedSizes[i], h);
+            Assert.True(dataSize > 32);
+            Assert.True(ico.AsSpan((int)dataOffset, pngSig.Length).SequenceEqual(pngSig));
+        }
     }
 }

@@ -7,7 +7,6 @@ using DaemonSleeper.Core.Ipc;
 using DaemonSleeper.Core.Serialization;
 using DaemonSleeper.Core.State;
 using DaemonSleeper.Service.Ipc;
-using DaemonSleeper.Tray.Ipc;
 using Microsoft.Extensions.Logging.Abstractions;
 
 namespace DaemonSleeper.Tests;
@@ -61,7 +60,7 @@ public sealed class IpcPipeTests : IDisposable
             {
                 DryRun = true,
                 ServerTimestampUtc = new DateTimeOffset(2026, 12, 24, 12, 0, 0, TimeSpan.Zero),
-                TotalSessionFreedBytes = 128UL * 1024 * 1024,
+                TotalRamSavedBytes = 128UL * 1024 * 1024,
                 Profiles =
                 [
                     new ProfileStatusDto
@@ -75,8 +74,7 @@ public sealed class IpcPipeTests : IDisposable
                         State = "Sleeping",
                         ActiveTriggerCount = 0,
                         CooldownRemainingSeconds = 0,
-                        LastFreedBytes = 64UL * 1024 * 1024,
-                        SessionFreedBytes = 128UL * 1024 * 1024
+                        RamSavedBytes = 128UL * 1024 * 1024
                     }
                 ]
             },
@@ -99,8 +97,9 @@ public sealed class IpcPipeTests : IDisposable
         Assert.True(decodedResponse.Ok);
         Assert.NotNull(decodedResponse.Status);
         Assert.Single(decodedResponse.Status.Profiles);
-        Assert.Equal(128UL * 1024 * 1024, decodedResponse.Status.TotalSessionFreedBytes);
+        Assert.Equal(128UL * 1024 * 1024, decodedResponse.Status.TotalRamSavedBytes);
         Assert.Equal("adobe-cc", decodedResponse.Status.Profiles[0].Id);
+        Assert.Equal(128UL * 1024 * 1024, decodedResponse.Status.Profiles[0].RamSavedBytes);
         Assert.True(decodedResponse.Status.Profiles[0].DefaultEnabled);
         Assert.True(decodedResponse.Status.Profiles[0].IsInstalled);
         Assert.Equal("Pauses Adobe background sync until reopened.", decodedResponse.Status.Profiles[0].UiWarning);
@@ -538,7 +537,7 @@ public sealed class IpcPipeTests : IDisposable
         {
             DryRun = false,
             ServerTimestampUtc = DateTimeOffset.UtcNow,
-            TotalSessionFreedBytes = 42UL * 1024 * 1024,
+            TotalRamSavedBytes = 42UL * 1024 * 1024,
             Profiles =
             [
                 new ProfileStatusDto
@@ -549,8 +548,7 @@ public sealed class IpcPipeTests : IDisposable
                     State = _enabled ? _state : "Disabled",
                     ActiveTriggerCount = _enabled ? SimulatedActiveTriggers : 0,
                     CooldownRemainingSeconds = 0,
-                    LastFreedBytes = 42UL * 1024 * 1024,
-                    SessionFreedBytes = 42UL * 1024 * 1024
+                    RamSavedBytes = _enabled && _state == "Sleeping" ? 42UL * 1024 * 1024 : 0
                 }
             ]
         };

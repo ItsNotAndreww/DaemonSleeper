@@ -82,7 +82,7 @@ builder.Logging.SetMinimumLevel(LogLevel.Information);
 builder.Services.AddSingleton(new SleeperOptions(DryRun: dryRun, ConsoleMode: consoleMode));
 builder.Services.AddSingleton(_ => new BaselineStore(enforcePrivilegedSecurity: true));
 builder.Services.AddSingleton(_ => new SettingsStore(enforcePrivilegedSecurity: true));
-builder.Services.AddSingleton<ServiceControlManager>();
+builder.Services.AddSingleton<IServiceControlManager, ServiceControlManager>();
 builder.Services.AddSingleton(_ => new IoGuard());
 builder.Services.AddSingleton<EtwProcessWatcher>();
 builder.Services.AddSingleton<SleeperWorker>();

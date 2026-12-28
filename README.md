@@ -4,9 +4,19 @@ DaemonSleeper is a lightweight Windows utility that puts idle background service
 
 <!-- TODO: assets/before-after.gif -->
 
+## Footprint & Architecture
+
+DaemonSleeper splits its background work from the desktop window so idle RAM stays tiny all day. Measured on Windows 11 x64 with all 9 profiles loaded:
+
+| Binary | Packaging | Size | Idle Working Set | Idle Private Memory | Role |
+| --- | --- | --- | --- | --- | --- |
+| `DaemonSleeper.Service.exe` | NativeAOT | 4.87 MB | ~32.9 MB | ~24.2 MB | LocalSystem service running ETW watcher, SCM control, and named-pipe IPC |
+| `DaemonSleeper.Tray.exe` | NativeAOT Win32 | 2.68 MB | ~2.7 MB | ~4.6 MB | 24/7 native tray icon, dark popup menu, and actionable notifications |
+| `DaemonSleeper.UI.exe` | Single-file WinForms | 49.39 MB | **0 MB** (when closed) | **0 MB** (when closed) | On-demand status window; exits completely as soon as you close it |
+
 ## Supported Profiles (v1.0)
 
-DaemonSleeper ships with 9 audited JSON profiles in `profiles/`. Uninstalled apps stay hidden in the tray status window until detected or toggled visible.
+DaemonSleeper ships with 9 audited JSON profiles in `profiles/` (located at `src/DaemonSleeper.Service/profiles/` in this repository). Uninstalled apps stay hidden in the status window and are skipped by auto-sleep so they never terminate processes or inflate saved RAM totals.
 
 | Profile | Default | Triggers | Managed Services & Helpers | Notes |
 | --- | --- | --- | --- | --- |
@@ -29,33 +39,35 @@ DaemonSleeper runs strictly in user mode with zero kernel drivers and zero perma
 - **`pathContains` path verification:** Generic executable names (`node.exe`, `Agent.exe`, `streamer.exe`, `Launcher.exe`) require a full-path substring match via `QueryFullProcessImageNameW`. If the path can't be read, the process is skipped safely.
 - **`IoGuard` I/O check:** Processes marked `requireIoIdle: true` must drop below 8 KB/s across 3 consecutive 5-second windows (`GetProcessIoCounters`) before sleeping. A 10-minute deferral cap (`SyncDeferredTimeout`) aborts the sleep pass instead of killing an active sync.
 - **`Loop-Breaker`:** If managed processes for a sleeping profile respawn more than 3 times inside 10 minutes, the profile enters `LoopBroken` and pauses automatic sleeping until restart.
-- **Hardened Named Pipe IPC:** The service listens on `\\.\pipe\DaemonSleeper.Ipc` with `FILE_FLAG_FIRST_PIPE_INSTANCE`, explicitly denies `NetworkSid`, grants `InteractiveSid` read/write only (no `CreateNewInstance`), and enforces a 4 KB request cap. The Medium-IL tray client connects with `TokenImpersonationLevel.Anonymous`.
-- **1-Click Restore & `--restore` CLI:** Click **1-Click Restore All** in the tray window to pause all profiles in-place and restore every recorded service back to its original startup mode. From an elevated shell, `DaemonSleeper.Service.exe --restore` stops the `DaemonSleeper` service first and restores every recorded service from `baseline.json` without editing `settings.json`.
+- **Hardened Named Pipe IPC:** The service listens on `\\.\pipe\DaemonSleeper.Ipc` with `FILE_FLAG_FIRST_PIPE_INSTANCE`, explicitly denies `NetworkSid`, grants `InteractiveSid` read/write only (no `CreateNewInstance`), and enforces a 4 KB request cap. The Medium-IL tray and UI clients connect with `TokenImpersonationLevel.Anonymous`.
+- **1-Click Restore & `--restore` CLI:** Click **1-Click Restore All** in the status window or tray menu to pause all profiles in-place and restore every recorded service back to its original startup mode. From an elevated shell, `DaemonSleeper.Service.exe --restore` stops the `DaemonSleeper` service first and restores every recorded service from `baseline.json` without editing `settings.json`.
 
 ## Quick Start
 
 Release archives are zero-dependency for Windows 10 and Windows 11 (x64) and don't require an installed .NET runtime.
 
+> **Note on unsigned binaries:** Release builds aren't signed with a paid EV code-signing certificate, so Windows SmartScreen may show an "Unknown publisher" warning on first run. You can verify the archive hash against `SHA256SUMS.txt` or build every binary from source below.
+
 1. Download and extract `DaemonSleeper-v1.0.0-win-x64.zip` (verify against `SHA256SUMS.txt` if desired).
 2. Open PowerShell as Administrator in the extracted folder and run:
 
 ```powershell
-.\install.ps1
+powershell -ExecutionPolicy Bypass -File .\install.ps1
 ```
 
-`install.ps1` copies binaries and `profiles\` to `C:\Program Files\DaemonSleeper`, creates or updates the `DaemonSleeper` Windows service (`delayed-auto` with bounded crash recovery), registers `DaemonSleeper.Tray.exe` under `HKLM\...\Run`, starts the service, and launches the tray app de-elevated via `explorer.exe`. Re-running `install.ps1` cleanly stops existing processes and performs an in-place upgrade.
+`install.ps1` copies `DaemonSleeper.Service.exe`, `DaemonSleeper.Tray.exe`, `DaemonSleeper.UI.exe`, and `profiles\` to `C:\Program Files\DaemonSleeper`, creates or updates the `DaemonSleeper` Windows service (`delayed-auto` with bounded crash recovery), registers `DaemonSleeper.Tray.exe` under `HKLM\...\Run`, starts the service, and launches the tray host de-elevated via `explorer.exe`. Re-running `install.ps1` cleanly stops existing processes and performs an in-place upgrade.
 
 To uninstall and restore all managed services back to their original startup modes:
 
 ```powershell
-.\uninstall.ps1
+powershell -ExecutionPolicy Bypass -File .\uninstall.ps1
 ```
 
 Pass `-KeepConfig` to preserve `%ProgramData%\DaemonSleeper` (`baseline.json` and `settings.json`). If `--restore` exits non-zero, `uninstall.ps1` prints manual recovery instructions and preserves `baseline.json` automatically.
 
 ## Contributing a Profile
 
-Profiles live in `src/DaemonSleeper.Service/profiles/*.json` and are validated at startup and in CI. Every profile must keep `triggerProcesses` and `managedProcesses` strictly disjoint, exclude all deny-listed entries, and order `managedProcesses` parent-before-child.
+In the source repository, profiles live in `src/DaemonSleeper.Service/profiles/*.json` (copied to `profiles/` in the release archive) and are validated at startup and in CI. Every profile must keep `triggerProcesses` and `managedProcesses` strictly disjoint, exclude all deny-listed entries, and order `managedProcesses` parent-before-child.
 
 ```json
 {
@@ -112,11 +124,12 @@ dotnet build DaemonSleeper.sln -c Release -warnaserror
 dotnet test DaemonSleeper.sln -c Release --no-build --filter "Category!=Integration"
 ```
 
-Publish release binaries:
+Publish all three release binaries:
 
 ```powershell
 dotnet publish src/DaemonSleeper.Service -c Release -r win-x64 -warnaserror
 dotnet publish src/DaemonSleeper.Tray -c Release -r win-x64 -warnaserror
+dotnet publish src/DaemonSleeper.UI -c Release -r win-x64 -warnaserror
 ```
 
 Test safely without touching SCM or processes from an elevated PowerShell prompt:

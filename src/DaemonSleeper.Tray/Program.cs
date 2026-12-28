@@ -1,25 +1,36 @@
+using DaemonSleeper.Core.Ipc;
+
 namespace DaemonSleeper.Tray;
 
 internal static class Program
 {
-    private const string SingleInstanceMutexName = @"Local\DaemonSleeper.Tray";
-
-    [STAThread]
     private static void Main()
     {
-        using var singleInstance = new Mutex(
-            initiallyOwned: true,
-            name: SingleInstanceMutexName,
-            out bool createdNew);
-
-        if (!createdNew)
+        Mutex? singleInstance = null;
+        bool createdNew;
+        try
         {
+            singleInstance = new Mutex(
+                initiallyOwned: true,
+                name: UiDisplayHelpers.TraySingleInstanceMutexName,
+                out createdNew);
+        }
+        catch (UnauthorizedAccessException)
+        {
+            // Another instance already owns the Local\ mutex under a higher privilege level.
             return;
         }
 
-        Application.SetHighDpiMode(HighDpiMode.PerMonitorV2);
-        Application.EnableVisualStyles();
-        Application.SetCompatibleTextRenderingDefault(false);
-        Application.Run(new TrayApplicationContext());
+        using (singleInstance)
+        {
+            if (!createdNew)
+            {
+                return;
+            }
+
+            NativeTrayInterop.EnablePerMonitorDpiAwareness();
+            NativeTrayInterop.EnableDarkModeForMenus();
+            TrayHost.Run();
+        }
     }
 }

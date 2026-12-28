@@ -141,8 +141,9 @@ $serviceExe = Join-Path -Path $targetDir -ChildPath 'DaemonSleeper.Service.exe'
 $scExe = Join-Path -Path $env:SystemRoot -ChildPath 'System32\sc.exe'
 $logmanExe = Join-Path -Path $env:SystemRoot -ChildPath 'System32\logman.exe'
 
-# 1. Stop Tray first.
+# 1. Stop Tray first (so clicks cannot re-launch UI), then UI, so executables unlock cleanly.
 Stop-ProcessAndWait -ProcessName 'DaemonSleeper.Tray' -TimeoutSeconds 15
+Stop-ProcessAndWait -ProcessName 'DaemonSleeper.UI' -TimeoutSeconds 15
 
 # 2. Stop DaemonSleeper Windows service and wait for full process exit.
 $existingService = Get-Service -Name $ServiceName -ErrorAction SilentlyContinue

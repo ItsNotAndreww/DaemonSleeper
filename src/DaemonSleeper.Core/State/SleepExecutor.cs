@@ -21,7 +21,9 @@ public static class SleepExecutor
         Func<bool> shouldContinue,
         Action<string>? logInfo = null,
         Action<string>? logWarning = null,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        bool isInstalled = true,
+        bool isManual = false)
     {
         ArgumentNullException.ThrowIfNull(profile);
         ArgumentNullException.ThrowIfNull(scm);
@@ -30,6 +32,13 @@ public static class SleepExecutor
         ArgumentNullException.ThrowIfNull(queryFullImagePath);
         ArgumentNullException.ThrowIfNull(terminateProcess);
         ArgumentNullException.ThrowIfNull(shouldContinue);
+
+        if (!isManual && !isInstalled)
+        {
+            logInfo?.Invoke(
+                $"Skipping auto-sleep for profile '{profile.Id}': application is not installed.");
+            return new SleepExecutionResult(0, 0);
+        }
 
         BaselineSnapshot? baselineSnapshot = LoadBaselineSafe(baselineStore, dryRun);
         HashSet<uint> protectedServiceHostPids = [];

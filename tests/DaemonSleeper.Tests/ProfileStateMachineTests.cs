@@ -294,4 +294,99 @@ public sealed class ProfileStateMachineTests
         Assert.True(sm.TryForceSleeping());
         Assert.Equal(ProfileState.Sleeping, sm.State);
     }
+
+    [Fact]
+    public void RamSavedBytes_ReplacesPerSleepPass_NeverAccumulatesAcrossRespawnCycles_AndResetsOnCooldownOrLoopBroken()
+    {
+        var sm = new ProfileStateMachine("adobe-cc", hasIoGuardedProcesses: false);
+        DateTimeOffset now = T0;
+
+        // Initial sleep pass records 120 MB
+        sm.RecordSleepPassFreedBytes(120UL * 1024 * 1024);
+        Assert.Equal(120UL * 1024 * 1024, sm.RamSavedBytes);
+
+        // Respawn #1 -> leaves Sleeping for Cooldown -> RamSavedBytes MUST reset immediately to 0
+        StateTransitionResult r1 = sm.OnManagedProcessRespawned(now);
+        Assert.Equal(ProfileState.Cooldown, r1.NewState);
+        Assert.Equal(0UL, sm.RamSavedBytes);
+
+        // Cooldown expires -> Sleeping; pass #2 frees 45 MB (MUST replace, never accumulate to 165 MB)
+        now = now.AddSeconds(60);
+        Assert.Equal(ProfileAction.ExecuteSleep, sm.OnTick(now).Action);
+        Assert.Equal(0UL, sm.RamSavedBytes);
+        sm.RecordSleepPassFreedBytes(45UL * 1024 * 1024);
+        Assert.Equal(45UL * 1024 * 1024, sm.RamSavedBytes);
+
+        // Respawn #2 and #3 cycles -> always reset on Cooldown and replace on sleep
+        for (int i = 0; i < 2; i++)
+        {
+            now = now.AddSeconds(10);
+            Assert.Equal(ProfileState.Cooldown, sm.OnManagedProcessRespawned(now).NewState);
+            Assert.Equal(0UL, sm.RamSavedBytes);
+
+            now = now.AddSeconds(60);
+            Assert.Equal(ProfileAction.ExecuteSleep, sm.OnTick(now).Action);
+            sm.RecordSleepPassFreedBytes(30UL * 1024 * 1024);
+            Assert.Equal(30UL * 1024 * 1024, sm.RamSavedBytes);
+        }
+
+        // Respawn #4 within 10 minutes -> LoopBroken -> RamSavedBytes MUST reset immediately to 0
+        now = now.AddSeconds(10);
+        StateTransitionResult tripped = sm.OnManagedProcessRespawned(now);
+        Assert.Equal(ProfileState.LoopBroken, tripped.NewState);
+        Assert.Equal(0UL, sm.RamSavedBytes);
+
+        // Recording freed bytes while not Sleeping must stay 0
+        sm.RecordSleepPassFreedBytes(99UL * 1024 * 1024);
+        Assert.Equal(0UL, sm.RamSavedBytes);
+    }
+
+    [Fact]
+    public void RamSavedBytes_ResetsImmediatelyToZero_OnTriggerWake_ManualWake_SyncDeferredTimeout_AndReset()
+    {
+        var sm = new ProfileStateMachine("adobe-cc", hasIoGuardedProcesses: true);
+        const ulong sampleBytes = 100UL * 1024 * 1024;
+
+        // 1. Trigger starts (Sleeping -> Awake)
+        sm.RecordSleepPassFreedBytes(sampleBytes);
+        Assert.Equal(sampleBytes, sm.RamSavedBytes);
+        Assert.Equal(ProfileState.Awake, sm.OnTriggerStarted(1001, T0).NewState);
+        Assert.Equal(0UL, sm.RamSavedBytes);
+        sm.RecordSleepPassFreedBytes(sampleBytes);
+        Assert.Equal(0UL, sm.RamSavedBytes);
+
+        // 2. Manual Wake (ForceAwake)
+        sm.Reset(ProfileState.Sleeping);
+        sm.RecordSleepPassFreedBytes(sampleBytes);
+        Assert.Equal(sampleBytes, sm.RamSavedBytes);
+        sm.ForceAwake();
+        Assert.Equal(0UL, sm.RamSavedBytes);
+
+        // 3. BeginCooldownIfIdle (Sleeping -> Cooldown)
+        sm.Reset(ProfileState.Sleeping);
+        sm.RecordSleepPassFreedBytes(sampleBytes);
+        sm.BeginCooldownIfIdle(T0);
+        Assert.Equal(ProfileState.Cooldown, sm.State);
+        Assert.Equal(0UL, sm.RamSavedBytes);
+
+        // 4. SyncDeferred -> SyncDeferredTimeout
+        sm.Reset(ProfileState.Sleeping);
+        sm.RecordSleepPassFreedBytes(sampleBytes);
+        Assert.True(sm.TryForceSyncDeferred());
+        Assert.Equal(0UL, sm.RamSavedBytes);
+        Assert.Equal(ProfileState.SyncDeferredTimeout, sm.OnIoGuardTimedOut(T0.AddMinutes(10)).NewState);
+        Assert.Equal(0UL, sm.RamSavedBytes);
+
+        // 5. Reset (used on Disable and RestoreAll)
+        sm.Reset(ProfileState.Sleeping);
+        sm.RecordSleepPassFreedBytes(sampleBytes);
+        Assert.Equal(sampleBytes, sm.RamSavedBytes);
+        sm.Reset(ProfileState.Sleeping);
+        Assert.Equal(0UL, sm.RamSavedBytes);
+
+        // 6. ReinitializeFromSnapshot
+        sm.RecordSleepPassFreedBytes(sampleBytes);
+        sm.ReinitializeFromSnapshot([], hasActiveBackgroundDaemons: false, T0);
+        Assert.Equal(0UL, sm.RamSavedBytes);
+    }
 }

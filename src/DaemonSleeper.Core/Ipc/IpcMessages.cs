@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Text.Json.Serialization;
 
 namespace DaemonSleeper.Core.Ipc;
@@ -46,7 +47,7 @@ public sealed record ServiceStatusSnapshot
 {
     public bool DryRun { get; init; }
     public DateTimeOffset ServerTimestampUtc { get; init; }
-    public ulong TotalSessionFreedBytes { get; init; }
+    public ulong TotalRamSavedBytes { get; init; }
     public IReadOnlyList<ProfileStatusDto> Profiles { get; init; } = [];
 }
 
@@ -61,8 +62,7 @@ public sealed record ProfileStatusDto
     public required string State { get; init; }
     public int ActiveTriggerCount { get; init; }
     public int CooldownRemainingSeconds { get; init; }
-    public ulong LastFreedBytes { get; init; }
-    public ulong SessionFreedBytes { get; init; }
+    public ulong RamSavedBytes { get; init; }
 }
 
 public sealed record RestoreAllResult
@@ -192,40 +192,47 @@ public static class IpcFraming
         ArgumentNullException.ThrowIfNull(stream);
         ArgumentOutOfRangeException.ThrowIfLessThan(maxLineBytes, 2);
 
-        byte[] buffer = new byte[maxLineBytes];
-        int totalRead = 0;
-
-        while (totalRead < maxLineBytes)
+        byte[] buffer = ArrayPool<byte>.Shared.Rent(maxLineBytes);
+        try
         {
-            int bytesRead = await stream
-                .ReadAsync(buffer.AsMemory(totalRead, maxLineBytes - totalRead), cancellationToken)
-                .ConfigureAwait(false);
+            int totalRead = 0;
 
-            if (bytesRead == 0)
+            while (totalRead < maxLineBytes)
             {
-                return totalRead == 0
-                    ? new IpcLineReadResult(IpcLineReadStatus.EndOfStream, null)
-                    : new IpcLineReadResult(IpcLineReadStatus.IncompleteLine, null);
-            }
+                int bytesRead = await stream
+                    .ReadAsync(buffer.AsMemory(totalRead, maxLineBytes - totalRead), cancellationToken)
+                    .ConfigureAwait(false);
 
-            int newlineOffset = buffer.AsSpan(totalRead, bytesRead).IndexOf((byte)'\n');
-            if (newlineOffset >= 0)
-            {
-                int lineLength = totalRead + newlineOffset;
-                if (lineLength > 0 && buffer[lineLength - 1] == (byte)'\r')
+                if (bytesRead == 0)
                 {
-                    lineLength--;
+                    return totalRead == 0
+                        ? new IpcLineReadResult(IpcLineReadStatus.EndOfStream, null)
+                        : new IpcLineReadResult(IpcLineReadStatus.IncompleteLine, null);
                 }
 
-                byte[] result = lineLength == 0 ? [] : buffer.AsSpan(0, lineLength).ToArray();
-                return new IpcLineReadResult(IpcLineReadStatus.Ok, result);
+                int newlineOffset = buffer.AsSpan(totalRead, bytesRead).IndexOf((byte)'\n');
+                if (newlineOffset >= 0)
+                {
+                    int lineLength = totalRead + newlineOffset;
+                    if (lineLength > 0 && buffer[lineLength - 1] == (byte)'\r')
+                    {
+                        lineLength--;
+                    }
+
+                    byte[] result = lineLength == 0 ? [] : buffer.AsSpan(0, lineLength).ToArray();
+                    return new IpcLineReadResult(IpcLineReadStatus.Ok, result);
+                }
+
+                totalRead += bytesRead;
             }
 
-            totalRead += bytesRead;
+            // Read maxLineBytes without encountering '\n': line including '\n' strictly exceeds maxLineBytes.
+            return new IpcLineReadResult(IpcLineReadStatus.Oversized, null);
         }
-
-        // Read maxLineBytes without encountering '\n': line including '\n' strictly exceeds maxLineBytes.
-        return new IpcLineReadResult(IpcLineReadStatus.Oversized, null);
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(buffer);
+        }
     }
 
     public static async Task WriteLineUtf8Async(
