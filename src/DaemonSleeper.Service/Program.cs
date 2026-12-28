@@ -6,11 +6,13 @@ using DaemonSleeper.Service;
 using DaemonSleeper.Service.Ipc;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Hosting.WindowsServices;
 using Microsoft.Extensions.Logging;
 
 bool consoleMode = false;
 bool dryRun = false;
 bool restoreMode = false;
+bool helpMode = false;
 List<string> hostArgs = [];
 
 foreach (string arg in args)
@@ -27,10 +29,28 @@ foreach (string arg in args)
     {
         restoreMode = true;
     }
+    else if (arg.Equals("--help", StringComparison.OrdinalIgnoreCase) ||
+             arg.Equals("-h", StringComparison.OrdinalIgnoreCase) ||
+             arg.Equals("-?", StringComparison.OrdinalIgnoreCase))
+    {
+        helpMode = true;
+    }
     else
     {
         hostArgs.Add(arg);
     }
+}
+
+if (helpMode)
+{
+    PrintHelp();
+    return 0;
+}
+
+if (restoreMode && dryRun)
+{
+    Console.Error.WriteLine("[ERROR] --restore cannot be combined with --dry-run.");
+    return 2;
 }
 
 if (restoreMode)
@@ -38,7 +58,17 @@ if (restoreMode)
     return await RunRestoreAsync().ConfigureAwait(false);
 }
 
-HostApplicationBuilder builder = Host.CreateApplicationBuilder(hostArgs.ToArray());
+HostApplicationBuilder builder = Host.CreateEmptyApplicationBuilder(new HostApplicationBuilderSettings
+{
+    Args = [.. hostArgs],
+    ApplicationName = "DaemonSleeper",
+    ContentRootPath = AppContext.BaseDirectory
+});
+
+if (consoleMode || !WindowsServiceHelpers.IsWindowsService())
+{
+    builder.Logging.AddSimpleConsole();
+}
 
 if (!consoleMode)
 {
@@ -63,6 +93,23 @@ builder.Services.AddHostedService<IpcPipeServer>();
 using IHost host = builder.Build();
 await host.RunAsync().ConfigureAwait(false);
 return 0;
+
+static void PrintHelp()
+{
+    Console.WriteLine(
+        """
+        DaemonSleeper Service
+
+        Usage:
+          DaemonSleeper.Service.exe [options]
+
+        Options:
+          --console    Run interactively in the console instead of Windows Service mode
+          --dry-run    Simulate actions without modifying services, processes, or state files
+          --restore    Stop DaemonSleeper if running and restore baseline service startup modes
+          --help, -h   Show this help text and exit
+        """);
+}
 
 static async Task<int> RunRestoreAsync()
 {

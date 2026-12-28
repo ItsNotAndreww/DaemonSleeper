@@ -6,6 +6,7 @@ using DaemonSleeper.Core.Native;
 using DaemonSleeper.Core.Safety;
 using DaemonSleeper.Core.Serialization;
 using DaemonSleeper.Core.State;
+using DaemonSleeper.Service;
 using DaemonSleeper.Tray;
 
 namespace DaemonSleeper.Tests;
@@ -112,6 +113,36 @@ public sealed class Phase3EngineAndProfilesTests : IDisposable
         }
 
         Assert.Equal(9, seenIds.Count);
+    }
+
+    [Fact]
+    public void ServiceProfilesDirectory_ResolvesFromAppContextBaseDirectory_RegardlessOfWorkingDirectory()
+    {
+        string originalCwd = Environment.CurrentDirectory;
+        try
+        {
+            Environment.CurrentDirectory = Path.GetTempPath();
+
+            string resolved = SleeperWorker.GetProfilesDirectory();
+            string expected = Path.Combine(AppContext.BaseDirectory, "profiles");
+
+            Assert.Equal(expected, resolved);
+            Assert.True(Directory.Exists(resolved), $"Expected profiles directory next to binary: {resolved}");
+
+            string[] files = Directory
+                .GetFiles(resolved, "*.json")
+                .Select(Path.GetFileName)
+                .Where(name => name is not null)
+                .Select(name => name!)
+                .OrderBy(name => name, StringComparer.OrdinalIgnoreCase)
+                .ToArray();
+
+            Assert.Equal(ExpectedProfileFiles, files);
+        }
+        finally
+        {
+            Environment.CurrentDirectory = originalCwd;
+        }
     }
 
     [Fact]

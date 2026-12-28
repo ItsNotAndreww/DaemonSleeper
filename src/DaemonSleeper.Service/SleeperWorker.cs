@@ -543,7 +543,7 @@ public sealed partial class SleeperWorker : BackgroundService, ISleeperControlle
         }
     }
 
-    private static string GetProfilesDirectory() =>
+    internal static string GetProfilesDirectory() =>
         Path.Combine(AppContext.BaseDirectory, "profiles");
 
     private void LoadProfiles()
