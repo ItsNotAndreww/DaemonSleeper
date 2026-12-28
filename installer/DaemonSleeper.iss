@@ -54,7 +54,7 @@ Root: HKLM; Subkey: "SOFTWARE\Microsoft\Windows\CurrentVersion\Run"; ValueType: 
 
 [Run]
 Filename: "{app}\DaemonSleeper.Tray.exe"; WorkingDir: "{app}"; Flags: runasoriginaluser nowait
-Filename: "{app}\DaemonSleeper.UI.exe"; WorkingDir: "{app}"; Description: "Open DaemonSleeper status window"; Flags: postinstall runasoriginaluser nowait skipifsilent
+Filename: "{app}\DaemonSleeper.UI.exe"; WorkingDir: "{app}"; Description: "Open DaemonSleeper"; Flags: postinstall runasoriginaluser nowait skipifsilent
 
 [Code]
 const
