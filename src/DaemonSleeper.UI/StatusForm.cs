@@ -67,6 +67,7 @@ internal sealed class StatusForm : Form
 
     private bool _serviceOnline;
     private bool _busy;
+    private bool _inLayout;
     private bool _resourcesDisposed;
     private ServiceStatusSnapshot? _snapshot;
     private string? _selectedProfileId;
@@ -90,7 +91,7 @@ internal sealed class StatusForm : Form
         Text = "DaemonSleeper";
         AutoScaleMode = AutoScaleMode.Dpi;
         StartPosition = FormStartPosition.CenterScreen;
-        Size = new Size(840, 615);
+        Size = new Size(840, 624);
         MinimumSize = new Size(720, 480);
         BackColor = BgWindow;
         ForeColor = TextPrimary;
@@ -113,7 +114,7 @@ internal sealed class StatusForm : Form
         _badgeFont = new Font("Segoe UI", 8.5f, FontStyle.Bold);
         _boldButtonFont = new Font("Segoe UI", 9f, FontStyle.Bold);
         Font = _baseFont;
-        Padding = new Padding(14, 12, 14, 10);
+        Padding = new Padding(14, 12, 14, 14);
 
         var root = new TableLayoutPanel
         {
@@ -270,7 +271,7 @@ internal sealed class StatusForm : Form
         sectionBar.Controls.Add(_showUninstalledCheckBox, 1, 0);
         root.Controls.Add(sectionBar, 0, 1);
 
-        // 3. Scrollable list host with native dark scrollbar
+        // 3. Scrollable list host with native dark vertical scrollbar only (horizontal scroll permanently disabled)
         _listHost = new DarkScrollPanel
         {
             Dock = DockStyle.Fill,
@@ -279,6 +280,7 @@ internal sealed class StatusForm : Form
             Margin = new Padding(0, 0, 0, 10),
             Padding = Padding.Empty
         };
+        _listHost.DisableHorizontalScroll();
         _listHost.SizeChanged += (_, _) => LayoutVisibleRows();
         root.Controls.Add(_listHost, 0, 2);
 
@@ -354,7 +356,7 @@ internal sealed class StatusForm : Form
         actions.Controls.Add(_restoreAllButton, 1, 0);
         root.Controls.Add(actions, 0, 3);
 
-        // 5. Inline non-modal feedback strip
+        // 5. Inline non-modal feedback strip (extra bottom padding prevents descender clipping)
         _feedbackLabel = new Label
         {
             Dock = DockStyle.Fill,
@@ -362,7 +364,8 @@ internal sealed class StatusForm : Form
             Font = _warningFont,
             ForeColor = TextMuted,
             Text = "Connecting to DaemonSleeper service...",
-            Margin = new Padding(2, 0, 2, 0)
+            Padding = new Padding(0, 1, 0, 2),
+            Margin = new Padding(2, 2, 2, 4)
         };
         root.Controls.Add(_feedbackLabel, 0, 4);
 
@@ -393,6 +396,8 @@ internal sealed class StatusForm : Form
 
     internal (bool WakeEnabled, bool SleepEnabled) GetActionButtonStates() =>
         (_wakeButton.Enabled, _sleepButton.Enabled);
+
+    internal bool IsHorizontalScrollBarVisible => _listHost.HorizontalScroll.Visible;
 
     internal void BringToForeground()
     {
@@ -633,29 +638,64 @@ internal sealed class StatusForm : Form
 
     private void LayoutVisibleRows()
     {
-        if (_listHost.Controls.Count == 0)
+        if (_inLayout)
         {
-            _listHost.AutoScrollMinSize = Size.Empty;
             return;
         }
 
-        int minWidth = ScalePx(420);
-        int rightInset = ScalePx(2);
-        int clientW = _listHost.ClientSize.Width;
-        int availWidth = Math.Max(minWidth, clientW - rightInset);
+        _inLayout = true;
+        try
+        {
+            LayoutVisibleRowsPass();
+
+            // If vertical scrollbar visibility toggled during ResumeLayout(true), ClientSize.Width
+            // changed; snap card widths once more to the final client width with zero horizontal overflow.
+            LayoutVisibleRowsPass();
+        }
+        finally
+        {
+            _inLayout = false;
+        }
+    }
+
+    private void LayoutVisibleRowsPass()
+    {
+        if (_listHost.Controls.Count == 0)
+        {
+            _listHost.AutoScrollMinSize = Size.Empty;
+            _listHost.DisableHorizontalScroll();
+            return;
+        }
+
+        int innerWidth = _listHost.ClientSize.Width - _listHost.Padding.Horizontal;
+        if (innerWidth <= 0)
+        {
+            return;
+        }
+
+        int clientH = _listHost.ClientSize.Height;
+        int rightGutter = ScalePx(2);
+        int scrollGutter = ScalePx(4);
+        int availWidth = Math.Max(1, innerWidth - rightGutter);
         int totalHeight = ComputeTotalHeight(availWidth);
 
-        // If vertical scrollbar is needed but not yet shown, reserve its width cleanly once so
-        // cards never clip horizontally or trigger a horizontal scrollbar.
-        if (!_listHost.VerticalScroll.Visible && totalHeight > _listHost.ClientSize.Height)
+        bool vScrollVisible = _listHost.VerticalScroll.Visible;
+        bool needsVScroll = totalHeight > clientH;
+
+        if (!vScrollVisible && needsVScroll)
         {
-            availWidth = Math.Max(minWidth, clientW - SystemInformation.VerticalScrollBarWidth - ScalePx(6));
+            // Reserve scrollbar width before WinForms enables the vertical scrollbar so cards never
+            // momentarily overflow horizontally and spawn a horizontal scrollbar.
+            availWidth = Math.Max(1, innerWidth - SystemInformation.VerticalScrollBarWidth - scrollGutter);
             totalHeight = ComputeTotalHeight(availWidth);
+            needsVScroll = totalHeight > clientH;
         }
-        else if (_listHost.VerticalScroll.Visible)
+        else if (vScrollVisible && needsVScroll)
         {
-            availWidth = Math.Max(minWidth, clientW - ScalePx(6));
+            // ClientSize.Width already excludes the visible vertical scrollbar; keep a crisp gutter.
+            availWidth = Math.Max(1, innerWidth - scrollGutter);
             totalHeight = ComputeTotalHeight(availWidth);
+            needsVScroll = totalHeight > clientH;
         }
 
         int rowGap = ScalePx(4);
@@ -664,41 +704,51 @@ internal sealed class StatusForm : Form
         int dividerBottomGap = ScalePx(4);
         int emptyHeight = ScalePx(72);
 
-        int maxScrollY = Math.Max(0, totalHeight - _listHost.ClientSize.Height);
-        int currentScrollY = Math.Clamp(-_listHost.AutoScrollPosition.Y, 0, maxScrollY);
+        int maxScrollY = needsVScroll ? Math.Max(0, totalHeight - clientH) : 0;
+        int currentScrollY = needsVScroll ? Math.Clamp(-_listHost.AutoScrollPosition.Y, 0, maxScrollY) : 0;
         int scrollOffsetY = -currentScrollY;
+        int leftX = _listHost.Padding.Left;
 
         _listHost.SuspendLayout();
         try
         {
-            int y = scrollOffsetY;
+            _listHost.DisableHorizontalScroll();
+
+            if (!needsVScroll && _listHost.AutoScrollPosition != Point.Empty)
+            {
+                _listHost.AutoScrollPosition = Point.Empty;
+            }
+
+            int y = _listHost.Padding.Top + scrollOffsetY;
             foreach (Control ctrl in _listHost.Controls)
             {
                 if (ctrl is ProfileRowControl row)
                 {
                     int rowHeight = row.CalculateHeightForWidth(availWidth);
-                    row.SetBounds(0, y, availWidth, rowHeight);
+                    row.SetBounds(leftX, y, availWidth, rowHeight);
                     y += rowHeight + rowGap;
                 }
                 else if (ReferenceEquals(ctrl, _uninstalledDivider))
                 {
                     y += dividerTopGap;
-                    ctrl.SetBounds(0, y, availWidth, dividerHeight);
+                    ctrl.SetBounds(leftX, y, availWidth, dividerHeight);
                     y += dividerHeight + dividerBottomGap;
                 }
                 else if (ReferenceEquals(ctrl, _emptyStateLabel))
                 {
-                    ctrl.SetBounds(0, y, availWidth, emptyHeight);
+                    ctrl.SetBounds(leftX, y, availWidth, emptyHeight);
                     y += emptyHeight + rowGap;
                 }
             }
 
-            _listHost.AutoScrollMinSize = new Size(0, totalHeight);
+            _listHost.AutoScrollMinSize = needsVScroll ? new Size(0, totalHeight) : Size.Empty;
         }
         finally
         {
             _listHost.ResumeLayout(performLayout: true);
         }
+
+        _listHost.DisableHorizontalScroll();
     }
 
     private int ComputeTotalHeight(int width)
@@ -1072,16 +1122,57 @@ internal sealed class StatusForm : Form
 
     private sealed class DarkScrollPanel : Panel
     {
+        private const int WmNcCalcSize = 0x0083;
+        private bool _hidingHScroll;
+
         public DarkScrollPanel()
         {
             DoubleBuffered = true;
             ResizeRedraw = true;
         }
 
+        public void DisableHorizontalScroll()
+        {
+            HorizontalScroll.Maximum = 0;
+            HorizontalScroll.Enabled = false;
+            HorizontalScroll.Visible = false;
+            if (IsHandleCreated && !_hidingHScroll)
+            {
+                _hidingHScroll = true;
+                try
+                {
+                    NativeDarkChrome.HideHorizontalScrollBar(Handle);
+                }
+                finally
+                {
+                    _hidingHScroll = false;
+                }
+            }
+        }
+
         protected override void OnHandleCreated(EventArgs e)
         {
             base.OnHandleCreated(e);
             NativeDarkChrome.ApplyDarkExplorerTheme(Handle);
+            DisableHorizontalScroll();
+        }
+
+        protected override void WndProc(ref Message m)
+        {
+            if (m.Msg == WmNcCalcSize && IsHandleCreated && !_hidingHScroll)
+            {
+                _hidingHScroll = true;
+                try
+                {
+                    NativeDarkChrome.HideHorizontalScrollBar(Handle);
+                }
+                finally
+                {
+                    _hidingHScroll = false;
+                }
+            }
+
+            base.WndProc(ref m);
         }
     }
 

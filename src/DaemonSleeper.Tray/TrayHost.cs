@@ -17,7 +17,8 @@ internal sealed class TrayHost : IDisposable
 
     private static TrayHost? s_instance;
 
-    private readonly IpcPipeClient _client = new();
+    private readonly IpcPipeClient _client;
+    private readonly uint _pollIntervalMs;
     private readonly CancellationTokenSource _lifetimeCts = new();
     private readonly ConcurrentQueue<Action> _uiQueue = new();
     private readonly Dictionary<string, string> _lastSeenStates = new(StringComparer.OrdinalIgnoreCase);
@@ -34,6 +35,11 @@ internal sealed class TrayHost : IDisposable
 
     private ServiceStatusSnapshot? _lastSnapshot;
     private bool _serviceOnline;
+    private bool _hasFormattedTooltipState;
+    private bool _lastFormattedOnline;
+    private bool _lastFormattedDryRun;
+    private bool _lastFormattedAttention;
+    private ulong _lastFormattedRamSavedBytes;
     private long _resultSequence;
     private long _appliedSequence;
     private bool _pollInFlight;
@@ -45,13 +51,24 @@ internal sealed class TrayHost : IDisposable
     private long _lastUiLaunchTickMs;
     private bool _disposed;
 
+    public TrayHost()
+        : this(new IpcPipeClient(), IdlePollIntervalMs)
+    {
+    }
+
+    internal TrayHost(IpcPipeClient client, uint pollIntervalMs = IdlePollIntervalMs)
+    {
+        _client = client;
+        _pollIntervalMs = pollIntervalMs;
+    }
+
     public static void Run()
     {
         using var host = new TrayHost();
         host.RunMessageLoop();
     }
 
-    private unsafe void RunMessageLoop()
+    internal unsafe void RunMessageLoop()
     {
         s_instance = this;
         _hInstance = NativeTrayInterop.GetModuleHandleW(null);
@@ -104,7 +121,7 @@ internal sealed class TrayHost : IDisposable
 
         AddOrUpdateTrayIcon(add: true);
 
-        _ = NativeTrayInterop.SetTimer(_hWnd, TimerIdPoll, IdlePollIntervalMs, 0);
+        _ = NativeTrayInterop.SetTimer(_hWnd, TimerIdPoll, _pollIntervalMs, 0);
         StartPollStatus();
 
         while (NativeTrayInterop.GetMessageW(out NativeTrayInterop.MSG msg, 0, 0, 0) > 0)
@@ -466,31 +483,50 @@ internal sealed class TrayHost : IDisposable
 
     private void UpdateTrayVisuals()
     {
-        nint nextIcon;
-        string nextTooltip;
+        bool online = _serviceOnline && _lastSnapshot is not null;
+        bool dryRun = online && _lastSnapshot!.DryRun;
+        bool anyAttention = online && _lastSnapshot!.Profiles.Any(p =>
+            p.State.Equals("SyncDeferredTimeout", StringComparison.OrdinalIgnoreCase) ||
+            p.State.Equals("LoopBroken", StringComparison.OrdinalIgnoreCase));
+        ulong totalRamSaved = online ? _lastSnapshot!.TotalRamSavedBytes : 0;
 
-        if (!_serviceOnline || _lastSnapshot is null)
-        {
-            nextIcon = _iconOffline;
-            nextTooltip = UiDisplayHelpers.ClampTooltip("DaemonSleeper: Service Offline");
-        }
-        else
-        {
-            bool anyAttention = _lastSnapshot.Profiles.Any(p =>
-                p.State.Equals("SyncDeferredTimeout", StringComparison.OrdinalIgnoreCase) ||
-                p.State.Equals("LoopBroken", StringComparison.OrdinalIgnoreCase));
+        bool visualStateChanged =
+            !_hasFormattedTooltipState ||
+            online != _lastFormattedOnline ||
+            dryRun != _lastFormattedDryRun ||
+            anyAttention != _lastFormattedAttention ||
+            totalRamSaved != _lastFormattedRamSavedBytes;
 
-            nextIcon = anyAttention ? _iconAttention : _iconOnline;
-            string modeSuffix = _lastSnapshot.DryRun ? " (Dry-Run)" : string.Empty;
-            string tooltip = $"DaemonSleeper: Online{modeSuffix} - {UiDisplayHelpers.FormatMegabytes(_lastSnapshot.TotalRamSavedBytes)} saved";
-            nextTooltip = UiDisplayHelpers.ClampTooltip(tooltip);
-        }
-
-        if (!_trayAdded || nextIcon != _currentIcon || !string.Equals(nextTooltip, _currentTooltip, StringComparison.Ordinal))
+        if (visualStateChanged || !_trayAdded)
         {
-            _currentIcon = nextIcon;
-            _currentTooltip = nextTooltip;
-            AddOrUpdateTrayIcon(add: !_trayAdded);
+            _hasFormattedTooltipState = true;
+            _lastFormattedOnline = online;
+            _lastFormattedDryRun = dryRun;
+            _lastFormattedAttention = anyAttention;
+            _lastFormattedRamSavedBytes = totalRamSaved;
+
+            nint nextIcon;
+            string nextTooltip;
+
+            if (!online)
+            {
+                nextIcon = _iconOffline;
+                nextTooltip = UiDisplayHelpers.ClampTooltip("DaemonSleeper: Service Offline");
+            }
+            else
+            {
+                nextIcon = anyAttention ? _iconAttention : _iconOnline;
+                string modeSuffix = dryRun ? " (Dry-Run)" : string.Empty;
+                string tooltip = $"DaemonSleeper: Online{modeSuffix} - {UiDisplayHelpers.FormatMegabytes(totalRamSaved)} saved";
+                nextTooltip = UiDisplayHelpers.ClampTooltip(tooltip);
+            }
+
+            if (!_trayAdded || nextIcon != _currentIcon || !string.Equals(nextTooltip, _currentTooltip, StringComparison.Ordinal))
+            {
+                _currentIcon = nextIcon;
+                _currentTooltip = nextTooltip;
+                AddOrUpdateTrayIcon(add: !_trayAdded);
+            }
         }
 
         if (!_startupWorkingSetTrimmed)

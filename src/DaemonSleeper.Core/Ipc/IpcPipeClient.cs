@@ -12,6 +12,9 @@ public readonly record struct IpcClientResult(
 
 public sealed class IpcPipeClient
 {
+    private static readonly IpcRequest GetStatusRequest = new() { Command = IpcCommand.GetStatus };
+    private static readonly ReadOnlyMemory<byte> GetStatusPayloadUtf8 = """{"command":"GetStatus"}"""u8.ToArray();
+
     private readonly string _pipeName;
     private readonly TimeSpan _connectTimeout;
     private readonly TimeSpan _defaultIoTimeout;
@@ -31,7 +34,7 @@ public sealed class IpcPipeClient
     }
 
     public Task<IpcClientResult> GetStatusAsync(CancellationToken cancellationToken = default) =>
-        SendAsync(new IpcRequest { Command = IpcCommand.GetStatus }, readTimeoutOverride: null, cancellationToken);
+        SendAsync(GetStatusRequest, readTimeoutOverride: null, cancellationToken);
 
     public Task<IpcClientResult> SetProfileEnabledAsync(
         string profileId,
@@ -80,39 +83,36 @@ public sealed class IpcPipeClient
                 options: PipeOptions.Asynchronous,
                 impersonationLevel: TokenImpersonationLevel.Anonymous);
 
-            using (var connectCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken))
-            {
-                connectCts.CancelAfter(_connectTimeout);
-                await pipe.ConnectAsync(connectCts.Token).ConfigureAwait(false);
-            }
+            using CancellationTokenSource ioCts = cancellationToken.CanBeCanceled
+                ? CancellationTokenSource.CreateLinkedTokenSource(cancellationToken)
+                : new CancellationTokenSource();
 
-            byte[] payload = JsonSerializer.SerializeToUtf8Bytes(request, DaemonJsonContext.Compact.IpcRequest);
-            using (var writeCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken))
-            {
-                writeCts.CancelAfter(_defaultIoTimeout);
-                await IpcFraming.WriteLineUtf8Async(pipe, payload, writeCts.Token).ConfigureAwait(false);
-            }
+            ioCts.CancelAfter(_connectTimeout);
+            await pipe.ConnectAsync(ioCts.Token).ConfigureAwait(false);
 
-            IpcLineReadResult readResult;
-            using (var readCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken))
-            {
-                readCts.CancelAfter(readTimeoutOverride ?? _defaultIoTimeout);
-                readResult = await IpcFraming
-                    .ReadLineUtf8Async(pipe, IpcConstants.MaxResponseLineBytes, readCts.Token)
-                    .ConfigureAwait(false);
-            }
+            ReadOnlyMemory<byte> payload = ReferenceEquals(request, GetStatusRequest)
+                ? GetStatusPayloadUtf8
+                : JsonSerializer.SerializeToUtf8Bytes(request, DaemonJsonContext.Compact.IpcRequest);
 
-            if (readResult.Status != IpcLineReadStatus.Ok || readResult.LineBytes is null)
+            ioCts.CancelAfter(_defaultIoTimeout);
+            await IpcFraming.WriteLineUtf8Async(pipe, payload, ioCts.Token).ConfigureAwait(false);
+
+            ioCts.CancelAfter(readTimeoutOverride ?? _defaultIoTimeout);
+            (IpcLineReadStatus readStatus, IpcResponse? response) = await IpcFraming
+                .ReadLineUtf8AndDeserializeAsync(
+                    pipe,
+                    IpcConstants.MaxResponseLineBytes,
+                    DaemonJsonContext.Compact.IpcResponse,
+                    ioCts.Token)
+                .ConfigureAwait(false);
+
+            if (readStatus != IpcLineReadStatus.Ok)
             {
                 return new IpcClientResult(
                     ServiceOnline: false,
                     Response: null,
-                    TransportError: $"Service closed connection ({readResult.Status}).");
+                    TransportError: $"Service closed connection ({readStatus}).");
             }
-
-            IpcResponse? response = DaemonJsonContext.DeserializeUtf8(
-                readResult.LineBytes,
-                DaemonJsonContext.Compact.IpcResponse);
 
             if (response is null)
             {

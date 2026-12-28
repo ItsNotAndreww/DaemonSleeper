@@ -21,7 +21,8 @@ public readonly record struct ServiceConfigInfo(
     bool DelayedAutostart,
     uint CurrentState,
     int Win32Error = 0,
-    uint ProcessId = 0);
+    uint ProcessId = 0,
+    bool IsSharedServiceProcess = false);
 
 public readonly record struct ServiceOperationResult(
     ServiceOperationStatus Status,
@@ -51,6 +52,7 @@ public sealed partial class ServiceControlManager : IServiceControlManager
     private const uint ServiceAutoStart = 0x00000002;
     private const uint ServiceDemandStart = 0x00000003;
     private const uint ServiceDisabled = 0x00000004;
+    private const uint ServiceWin32ShareProcess = 0x00000020;
 
     private const uint ServiceConfigDelayedAutoStartInfo = 3;
     private const int ScStatusProcessInfo = 0;
@@ -98,6 +100,7 @@ public sealed partial class ServiceControlManager : IServiceControlManager
 
                 byte[] buffer = new byte[bytesNeeded];
                 uint startType;
+                uint configServiceType;
                 fixed (byte* ptr = buffer)
                 {
                     if (!QueryServiceConfigW(hService, (nint)ptr, bytesNeeded, out _))
@@ -106,7 +109,9 @@ public sealed partial class ServiceControlManager : IServiceControlManager
                         return new ServiceConfigInfo(MapError(err), ServiceStartMode.Unknown, false, 0, err);
                     }
 
-                    startType = ((QUERY_SERVICE_CONFIGW*)ptr)->dwStartType;
+                    QUERY_SERVICE_CONFIGW* cfgPtr = (QUERY_SERVICE_CONFIGW*)ptr;
+                    startType = cfgPtr->dwStartType;
+                    configServiceType = cfgPtr->dwServiceType;
                 }
 
                 bool delayedAutostart = false;
@@ -126,6 +131,7 @@ public sealed partial class ServiceControlManager : IServiceControlManager
 
                 uint currentState = 0;
                 uint processId = 0;
+                uint effectiveServiceType = configServiceType;
                 if (QueryServiceStatusEx(
                     hService,
                     ScStatusProcessInfo,
@@ -135,7 +141,13 @@ public sealed partial class ServiceControlManager : IServiceControlManager
                 {
                     currentState = statusProc.dwCurrentState;
                     processId = statusProc.dwProcessId;
+                    if (statusProc.dwServiceType != 0)
+                    {
+                        effectiveServiceType = statusProc.dwServiceType;
+                    }
                 }
+
+                bool isSharedServiceProcess = (effectiveServiceType & ServiceWin32ShareProcess) != 0;
 
                 return new ServiceConfigInfo(
                     ServiceOperationStatus.Success,
@@ -143,7 +155,8 @@ public sealed partial class ServiceControlManager : IServiceControlManager
                     delayedAutostart,
                     currentState,
                     0,
-                    processId);
+                    processId,
+                    isSharedServiceProcess);
             }
             finally
             {

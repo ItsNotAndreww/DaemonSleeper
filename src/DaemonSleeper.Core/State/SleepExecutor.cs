@@ -23,7 +23,8 @@ public static class SleepExecutor
         Action<string>? logWarning = null,
         CancellationToken cancellationToken = default,
         bool isInstalled = true,
-        bool isManual = false)
+        bool isManual = false,
+        Func<uint, ulong>? queryServiceWorkingSetBytes = null)
     {
         ArgumentNullException.ThrowIfNull(profile);
         ArgumentNullException.ThrowIfNull(scm);
@@ -40,15 +41,18 @@ public static class SleepExecutor
             return new SleepExecutionResult(0, 0);
         }
 
+        Func<uint, ulong> queryServiceWs = queryServiceWorkingSetBytes ?? DefaultQueryServiceWorkingSetBytes;
         BaselineSnapshot? baselineSnapshot = LoadBaselineSafe(baselineStore, dryRun);
         HashSet<uint> protectedServiceHostPids = [];
+        HashSet<uint> countedServicePids = [];
+        ulong passFreedBytes = 0;
 
         // 1. Stop managed services via SCM first while keeping Manual start type (never Disabled).
         foreach (ManagedServiceSpec svc in profile.ManagedServices)
         {
             if (cancellationToken.IsCancellationRequested || !shouldContinue())
             {
-                return new SleepExecutionResult(0, 0);
+                return new SleepExecutionResult(0, passFreedBytes);
             }
 
             if (ImmutableDenyList.IsDenied(svc.Name))
@@ -115,11 +119,28 @@ public static class SleepExecutor
                     }
                 }
 
+                ulong preStopServiceWorkingSet = 0;
+                if (cfg.ProcessId != 0 &&
+                    cfg.CurrentState != ServiceControlManager.ServiceStopped &&
+                    !cfg.IsSharedServiceProcess &&
+                    !countedServicePids.Contains(cfg.ProcessId) &&
+                    IsDedicatedServiceProcessImage(queryFullImagePath(cfg.ProcessId)))
+                {
+                    preStopServiceWorkingSet = queryServiceWs(cfg.ProcessId);
+                }
+
                 ServiceOperationResult stopRes = await scm
                     .StopServiceAsync(svc.Name, cancellationToken: cancellationToken)
                     .ConfigureAwait(false);
+                if (stopRes.Status == ServiceOperationStatus.Success &&
+                    preStopServiceWorkingSet > 0 &&
+                    countedServicePids.Add(cfg.ProcessId))
+                {
+                    passFreedBytes += preStopServiceWorkingSet;
+                }
+
                 logInfo?.Invoke(
-                    $"Sleep profile '{profile.Id}': StopService('{svc.Name}') -> {stopRes.Status} (Win32={stopRes.Win32Error}).");
+                    $"Sleep profile '{profile.Id}': StopService('{svc.Name}') -> {stopRes.Status} (Win32={stopRes.Win32Error}, WorkingSet={preStopServiceWorkingSet / (1024.0 * 1024.0):F1} MB).");
 
                 if (stopRes.Status is not (ServiceOperationStatus.Success or ServiceOperationStatus.AlreadyInDesiredState) &&
                     cfg.ProcessId == 0)
@@ -137,7 +158,6 @@ public static class SleepExecutor
         IReadOnlyDictionary<uint, string> runningProcesses = getRunningProcesses();
         HashSet<uint> handledPids = [];
         int terminatedCount = 0;
-        ulong passFreedBytes = 0;
 
         foreach (ManagedProcessSpec spec in profile.ManagedProcesses)
         {
@@ -209,6 +229,21 @@ public static class SleepExecutor
         }
 
         return new SleepExecutionResult(terminatedCount, passFreedBytes);
+    }
+
+    private static ulong DefaultQueryServiceWorkingSetBytes(uint pid) =>
+        ProcessMemoryHelper.TryGetWorkingSetBytes(pid, out ulong ws) ? ws : 0;
+
+    private static bool IsDedicatedServiceProcessImage(string? fullPath)
+    {
+        if (string.IsNullOrWhiteSpace(fullPath))
+        {
+            return false;
+        }
+
+        string fileName = Path.GetFileName(fullPath);
+        return !string.IsNullOrWhiteSpace(fileName) &&
+               !fileName.Equals("svchost.exe", StringComparison.OrdinalIgnoreCase);
     }
 
     private static BaselineSnapshot? LoadBaselineSafe(BaselineStore baselineStore, bool dryRun)

@@ -1,5 +1,7 @@
 using System.Buffers;
 using System.Text.Json.Serialization;
+using System.Text.Json.Serialization.Metadata;
+using DaemonSleeper.Core.Serialization;
 
 namespace DaemonSleeper.Core.Ipc;
 
@@ -235,6 +237,63 @@ public static class IpcFraming
         }
     }
 
+    public static async Task<(IpcLineReadStatus Status, T? Value)> ReadLineUtf8AndDeserializeAsync<T>(
+        Stream stream,
+        int maxLineBytes,
+        JsonTypeInfo<T> typeInfo,
+        CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(stream);
+        ArgumentOutOfRangeException.ThrowIfLessThan(maxLineBytes, 2);
+        ArgumentNullException.ThrowIfNull(typeInfo);
+
+        byte[] buffer = ArrayPool<byte>.Shared.Rent(maxLineBytes);
+        try
+        {
+            int totalRead = 0;
+
+            while (totalRead < maxLineBytes)
+            {
+                int bytesRead = await stream
+                    .ReadAsync(buffer.AsMemory(totalRead, maxLineBytes - totalRead), cancellationToken)
+                    .ConfigureAwait(false);
+
+                if (bytesRead == 0)
+                {
+                    return totalRead == 0
+                        ? (IpcLineReadStatus.EndOfStream, default)
+                        : (IpcLineReadStatus.IncompleteLine, default);
+                }
+
+                int newlineOffset = buffer.AsSpan(totalRead, bytesRead).IndexOf((byte)'\n');
+                if (newlineOffset >= 0)
+                {
+                    int lineLength = totalRead + newlineOffset;
+                    if (lineLength > 0 && buffer[lineLength - 1] == (byte)'\r')
+                    {
+                        lineLength--;
+                    }
+
+                    if (lineLength == 0)
+                    {
+                        return (IpcLineReadStatus.Ok, default);
+                    }
+
+                    T? decoded = DaemonJsonContext.DeserializeUtf8(buffer.AsSpan(0, lineLength), typeInfo);
+                    return (IpcLineReadStatus.Ok, decoded);
+                }
+
+                totalRead += bytesRead;
+            }
+
+            return (IpcLineReadStatus.Oversized, default);
+        }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(buffer);
+        }
+    }
+
     public static async Task WriteLineUtf8Async(
         Stream stream,
         ReadOnlyMemory<byte> jsonPayload,
@@ -242,11 +301,19 @@ public static class IpcFraming
     {
         ArgumentNullException.ThrowIfNull(stream);
 
-        byte[] framed = new byte[jsonPayload.Length + 1];
-        jsonPayload.Span.CopyTo(framed);
-        framed[jsonPayload.Length] = (byte)'\n';
+        int framedLength = jsonPayload.Length + 1;
+        byte[] framed = ArrayPool<byte>.Shared.Rent(framedLength);
+        try
+        {
+            jsonPayload.Span.CopyTo(framed);
+            framed[jsonPayload.Length] = (byte)'\n';
 
-        await stream.WriteAsync(framed, cancellationToken).ConfigureAwait(false);
-        await stream.FlushAsync(cancellationToken).ConfigureAwait(false);
+            await stream.WriteAsync(framed.AsMemory(0, framedLength), cancellationToken).ConfigureAwait(false);
+            await stream.FlushAsync(cancellationToken).ConfigureAwait(false);
+        }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(framed);
+        }
     }
 }

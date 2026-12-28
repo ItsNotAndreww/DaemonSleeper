@@ -6,6 +6,7 @@ internal static unsafe partial class NativeDarkChrome
 {
     private const int DwmwaUseImmersiveDarkModeBefore20H1 = 19;
     private const int DwmwaUseImmersiveDarkMode = 20;
+    private const int SbHorz = 0;
     internal const uint ASFW_ANY = 0xFFFFFFFF;
     internal const nint HWND_BROADCAST = 0xFFFF;
 
@@ -71,6 +72,14 @@ internal static unsafe partial class NativeDarkChrome
         }
     }
 
+    internal static void HideHorizontalScrollBar(nint hwnd)
+    {
+        if (hwnd != 0)
+        {
+            _ = ShowScrollBar(hwnd, SbHorz, false);
+        }
+    }
+
     [LibraryImport("kernel32.dll", EntryPoint = "GetProcAddress", SetLastError = true)]
     private static partial nint GetProcAddressByOrdinal(nint hModule, nint ordinal);
 
@@ -98,4 +107,11 @@ internal static unsafe partial class NativeDarkChrome
     [LibraryImport("user32.dll", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
     internal static partial bool SetForegroundWindow(nint hWnd);
+
+    [LibraryImport("user32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static partial bool ShowScrollBar(
+        nint hWnd,
+        int wBar,
+        [MarshalAs(UnmanagedType.Bool)] bool bShow);
 }

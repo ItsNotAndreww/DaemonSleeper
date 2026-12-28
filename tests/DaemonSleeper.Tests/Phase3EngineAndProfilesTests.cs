@@ -645,9 +645,11 @@ public sealed class Phase3EngineAndProfilesTests : IDisposable
                 form.ShowUninstalledProfiles = true;
                 Assert.Equal(["adobe-cc", "gog-galaxy"], form.GetVisibleProfileIds());
                 Assert.Equal((true, true), form.GetActionButtonStates());
+                Assert.False(form.IsHorizontalScrollBarVisible);
 
                 form.ShowUninstalledProfiles = false;
                 Assert.Equal(["adobe-cc"], form.GetVisibleProfileIds());
+                Assert.False(form.IsHorizontalScrollBarVisible);
 
                 // Verify toggling ShowUninstalledProfiles refreshes Wake/Sleep buttons when 0 apps are installed.
                 var onlyUninstalled = snapshot with
@@ -743,6 +745,137 @@ public sealed class Phase3EngineAndProfilesTests : IDisposable
         Assert.Equal(1, manualResult.TerminatedCount);
         Assert.Equal(50UL * 1024 * 1024, manualResult.FreedBytes);
         Assert.Contains("KILL:GhostHelper.exe:700", events);
+    }
+
+    [Fact]
+    public async Task SleepExecutor_CountsDedicatedStoppedServiceWorkingSet_ExcludesSvchostSharedAndUnstoppedServices()
+    {
+        const ulong mb = 1024UL * 1024UL;
+        var profile = new SuiteProfile
+        {
+            Id = "svc-ram-test",
+            DisplayName = "Service RAM Test",
+            TriggerProcesses = [new TriggerProcessSpec { ExecutableName = "MainApp.exe" }],
+            ManagedServices =
+            [
+                new ManagedServiceSpec { Name = "DedicatedRunningSvc", StartOnWake = true },
+                new ManagedServiceSpec { Name = "SharedFlagSvc", StartOnWake = true },
+                new ManagedServiceSpec { Name = "SvchostPathSvc", StartOnWake = true },
+                new ManagedServiceSpec { Name = "TimedOutSvc", StartOnWake = true },
+                new ManagedServiceSpec { Name = "AlreadyStoppedSvc", StartOnWake = true },
+                new ManagedServiceSpec { Name = "UnknownPathSvc", StartOnWake = true }
+            ],
+            ManagedProcesses =
+            [
+                new ManagedProcessSpec { ExecutableName = "Helper.exe", RequireIoIdle = false }
+            ]
+        };
+
+        var events = new List<string>();
+        var fakeScm = new FakeServiceControlManager(events);
+        fakeScm.Services["DedicatedRunningSvc"] = new ServiceConfigInfo(
+            ServiceOperationStatus.Success,
+            ServiceStartMode.Automatic,
+            DelayedAutostart: false,
+            CurrentState: ServiceControlManager.ServiceRunning,
+            ProcessId: 8100,
+            IsSharedServiceProcess: false);
+        fakeScm.Services["SharedFlagSvc"] = new ServiceConfigInfo(
+            ServiceOperationStatus.Success,
+            ServiceStartMode.Automatic,
+            DelayedAutostart: false,
+            CurrentState: ServiceControlManager.ServiceRunning,
+            ProcessId: 8200,
+            IsSharedServiceProcess: true);
+        fakeScm.Services["SvchostPathSvc"] = new ServiceConfigInfo(
+            ServiceOperationStatus.Success,
+            ServiceStartMode.Automatic,
+            DelayedAutostart: false,
+            CurrentState: ServiceControlManager.ServiceRunning,
+            ProcessId: 8300,
+            IsSharedServiceProcess: false);
+        fakeScm.Services["TimedOutSvc"] = new ServiceConfigInfo(
+            ServiceOperationStatus.Success,
+            ServiceStartMode.Manual,
+            DelayedAutostart: false,
+            CurrentState: ServiceControlManager.ServiceRunning,
+            ProcessId: 8400,
+            IsSharedServiceProcess: false);
+        fakeScm.StopOverride["TimedOutSvc"] = new ServiceOperationResult(ServiceOperationStatus.TimedOut);
+        fakeScm.Services["AlreadyStoppedSvc"] = new ServiceConfigInfo(
+            ServiceOperationStatus.Success,
+            ServiceStartMode.Manual,
+            DelayedAutostart: false,
+            CurrentState: ServiceControlManager.ServiceRunning,
+            ProcessId: 8500,
+            IsSharedServiceProcess: false);
+        fakeScm.StopOverride["AlreadyStoppedSvc"] = new ServiceOperationResult(ServiceOperationStatus.AlreadyInDesiredState);
+        fakeScm.Services["UnknownPathSvc"] = new ServiceConfigInfo(
+            ServiceOperationStatus.Success,
+            ServiceStartMode.Manual,
+            DelayedAutostart: false,
+            CurrentState: ServiceControlManager.ServiceRunning,
+            ProcessId: 8600,
+            IsSharedServiceProcess: false);
+
+        var paths = new Dictionary<uint, string?>
+        {
+            [8100] = @"C:\Program Files\EA\EABackgroundService.exe",
+            [8200] = @"C:\Program Files\SharedHost\CustomHost.exe",
+            [8300] = @"C:\Windows\System32\svchost.exe",
+            [8400] = @"C:\Program Files\Vendor\StuckSvc.exe",
+            [8500] = @"C:\Program Files\Vendor\AlreadyStopped.exe",
+            [8600] = null
+        };
+
+        var workingSets = new Dictionary<uint, ulong>
+        {
+            [8100] = 64UL * mb,
+            [8200] = 90UL * mb,
+            [8300] = 110UL * mb,
+            [8400] = 80UL * mb,
+            [8500] = 45UL * mb,
+            [8600] = 30UL * mb
+        };
+
+        var running = new Dictionary<uint, string>
+        {
+            [9100] = "Helper.exe"
+        };
+
+        var baselineStore = new BaselineStore(_baselinePath);
+
+        SleepExecutionResult result = await SleepExecutor.ExecuteAsync(
+            profile: profile,
+            dryRun: false,
+            scm: fakeScm,
+            baselineStore: baselineStore,
+            getRunningProcesses: () => running,
+            queryFullImagePath: pid => paths.GetValueOrDefault(pid),
+            terminateProcess: (pid, exe, _) =>
+            {
+                events.Add($"KILL:{exe}:{pid}");
+                return new ProcessTerminationOutcome(Terminated: true, FreedBytes: 36UL * mb);
+            },
+            shouldContinue: () => true,
+            queryServiceWorkingSetBytes: pid =>
+            {
+                events.Add($"QUERY_WS:{pid}");
+                return workingSets.GetValueOrDefault(pid);
+            });
+
+        // Only DedicatedRunningSvc (64 MB) + Helper.exe (36 MB) = 100 MB.
+        // SharedFlagSvc, SvchostPathSvc, TimedOutSvc, AlreadyStoppedSvc, and UnknownPathSvc MUST NOT be counted.
+        Assert.Equal(1, result.TerminatedCount);
+        Assert.Equal(100UL * mb, result.FreedBytes);
+
+        // Working set of DedicatedRunningSvc (8100) MUST be sampled strictly BEFORE StopServiceAsync runs.
+        int queryIdx = events.IndexOf("QUERY_WS:8100");
+        int stopIdx = events.IndexOf("STOP:DedicatedRunningSvc");
+        Assert.True(queryIdx >= 0 && stopIdx > queryIdx, $"Expected QUERY_WS:8100 before STOP:DedicatedRunningSvc; events={string.Join(", ", events)}");
+        Assert.DoesNotContain("QUERY_WS:8200", events);
+        Assert.DoesNotContain("QUERY_WS:8300", events);
+        Assert.DoesNotContain("QUERY_WS:8600", events);
     }
 
     [Fact]

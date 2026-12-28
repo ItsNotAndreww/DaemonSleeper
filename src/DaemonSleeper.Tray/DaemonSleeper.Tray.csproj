@@ -28,6 +28,12 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <RuntimeHostConfigurationOption Include="System.GC.ConserveMemory" Value="9" />
+    <RuntimeHostConfigurationOption Include="System.GC.HeapHardLimit" Value="6291456" />
+    <RuntimeHostConfigurationOption Include="System.GC.RetainVM" Value="false" />
+  </ItemGroup>
+
+  <ItemGroup>
     <ProjectReference Include="..\DaemonSleeper.Core\DaemonSleeper.Core.csproj" />
   </ItemGroup>
 

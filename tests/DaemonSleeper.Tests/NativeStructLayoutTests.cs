@@ -87,6 +87,15 @@ public sealed class NativeStructLayoutTests
         Assert.Equal(0UL, invalidZero);
         Assert.False(ProcessMemoryHelper.TryGetPrivateUsageBytes(-1, out ulong invalidMinusOne));
         Assert.Equal(0UL, invalidMinusOne);
+
+        Assert.True(ProcessMemoryHelper.TryGetWorkingSetBytes(current.Handle, out ulong wsByHandle));
+        Assert.True(wsByHandle > 0, "Expected non-zero WorkingSetSize for current test process.");
+        Assert.True(ProcessMemoryHelper.TryGetWorkingSetBytes((uint)current.Id, out ulong wsByPid));
+        Assert.True(wsByPid > 0, "Expected non-zero WorkingSetSize by PID for current test process.");
+        Assert.False(ProcessMemoryHelper.TryGetWorkingSetBytes(0u, out ulong invalidWsPid));
+        Assert.Equal(0UL, invalidWsPid);
+        Assert.False(ProcessMemoryHelper.TryGetWorkingSetBytes(0, out ulong invalidWsHandle));
+        Assert.Equal(0UL, invalidWsHandle);
     }
 
     [Fact]

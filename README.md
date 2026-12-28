@@ -11,7 +11,7 @@ DaemonSleeper splits its background work from the desktop window so idle RAM sta
 | Binary | Packaging | Size | Idle Working Set | Idle Private Memory | Role |
 | --- | --- | --- | --- | --- | --- |
 | `DaemonSleeper.Service.exe` | NativeAOT | 4.87 MB | ~32.9 MB | ~24.2 MB | LocalSystem service running ETW watcher, SCM control, and named-pipe IPC |
-| `DaemonSleeper.Tray.exe` | NativeAOT Win32 | 2.68 MB | ~2.7 MB | ~4.6 MB | 24/7 native tray icon, dark popup menu, and actionable notifications |
+| `DaemonSleeper.Tray.exe` | NativeAOT Win32 | 2.68 MB | ~2-7 MB (capped < 10 MB) | ~3-6 MB (capped < 10 MB) | 24/7 native tray icon, dark popup menu, and actionable notifications |
 | `DaemonSleeper.UI.exe` | Single-file WinForms | 49.39 MB | **0 MB** (when closed) | **0 MB** (when closed) | On-demand status window; exits completely as soon as you close it |
 
 ## Supported Profiles (v1.0)
