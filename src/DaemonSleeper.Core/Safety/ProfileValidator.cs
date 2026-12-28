@@ -45,6 +45,15 @@ public static class ProfileValidator
             triggerBasenames.Add(ExtractBasename(trigger.ExecutableName));
         }
 
+        IReadOnlyList<string> windowTriggers = profile.WindowTriggerProcesses ?? [];
+        foreach (string windowTrigger in windowTriggers)
+        {
+            if (!IpcRequestValidator.IsValidExecutableName(windowTrigger))
+            {
+                return Invalid($"Profile '{profile.Id}' contains an invalid windowTriggerProcesses entry.");
+            }
+        }
+
         List<string> overlaps = [];
         foreach (ManagedProcessSpec proc in profile.ManagedProcesses)
         {
@@ -102,6 +111,7 @@ public static class ProfileValidator
         {
             DetectServices = profile.DetectServices ?? [],
             DetectPaths = profile.DetectPaths ?? [],
+            WindowTriggerProcesses = windowTriggers,
             ManagedServices = safeServices,
             ManagedProcesses = safeProcesses
         };

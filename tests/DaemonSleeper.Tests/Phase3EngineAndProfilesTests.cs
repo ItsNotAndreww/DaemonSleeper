@@ -182,12 +182,16 @@ public sealed class Phase3EngineAndProfilesTests : IDisposable
         Assert.Equal(@"\Adobe\", adobe.ManagedProcesses[^1].PathContains);
 
         // CurseForge / Overwolf: defaultEnabled MUST be false, parent Overwolf.exe first,
-        // 15s cooldown, and requireIoIdle=false (no cloud save sync; ad helpers constantly emit >8 KB/s I/O).
+        // 15s cooldown, windowTriggerProcesses enabled, OverwolfHelper64.exe included,
+        // and requireIoIdle=false (no cloud save sync; ad helpers constantly emit >8 KB/s I/O).
         SuiteProfile curseforge = Load("curseforge-overwolf.json");
         Assert.False(curseforge.DefaultEnabled);
         Assert.Equal(15, curseforge.CooldownSeconds);
         Assert.Equal(
-            ["Overwolf.exe", "OverwolfBrowser.exe", "OverwolfHelper.exe", "OverwolfLauncher.exe"],
+            ["Overwolf.exe", "OverwolfBrowser.exe"],
+            curseforge.WindowTriggerProcesses.ToArray());
+        Assert.Equal(
+            ["Overwolf.exe", "OverwolfBrowser.exe", "OverwolfHelper.exe", "OverwolfHelper64.exe", "OverwolfLauncher.exe"],
             curseforge.ManagedProcesses.Select(p => p.ExecutableName).ToArray());
         Assert.All(curseforge.ManagedProcesses, p => Assert.False(p.RequireIoIdle));
 
@@ -233,11 +237,27 @@ public sealed class Phase3EngineAndProfilesTests : IDisposable
         SuiteProfile ubisoft = Load("ubisoft-connect.json");
         Assert.Contains(ubisoft.TriggerProcesses, t => t.ExecutableName.Equals("UbisoftConnectUpdater.exe", StringComparison.OrdinalIgnoreCase));
 
-        // CurseForge / Overwolf: keeps CurseForge.exe trigger and clarifies standalone Overwolf Appstore / Outplayed / overlays in uiWarning
+        // CurseForge / Overwolf: keeps CurseForge.exe trigger and explains visible-window awareness and 15s sleep in uiWarning
         Assert.Contains(curseforge.TriggerProcesses, t => t.ExecutableName.Equals("CurseForge.exe", StringComparison.OrdinalIgnoreCase));
         Assert.Contains("CurseForge", curseforge.UiWarning!, StringComparison.OrdinalIgnoreCase);
-        Assert.Contains("Overwolf Appstore", curseforge.UiWarning!, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("Overwolf", curseforge.UiWarning!, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("15s", curseforge.UiWarning!, StringComparison.OrdinalIgnoreCase);
         Assert.Contains("Outplayed", curseforge.UiWarning!, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("overlays", curseforge.UiWarning!, StringComparison.OrdinalIgnoreCase);
+
+        // Hard invariant: ONLY curseforge-overwolf opts into windowTriggerProcesses; all other 8 profiles remain pure process triggers.
+        foreach (string fileName in ExpectedProfileFiles)
+        {
+            SuiteProfile p = Load(fileName);
+            if (p.Id.Equals("curseforge-overwolf", StringComparison.OrdinalIgnoreCase))
+            {
+                Assert.NotEmpty(p.WindowTriggerProcesses);
+            }
+            else
+            {
+                Assert.Empty(p.WindowTriggerProcesses);
+            }
+        }
 
         // Regression: all 12 required companion services across the 9 profiles have startOnWake == true
         var expectedStartOnWake = new (string File, string Service)[]
@@ -281,6 +301,50 @@ public sealed class Phase3EngineAndProfilesTests : IDisposable
         Assert.False(result.IsValid);
         Assert.Null(result.SanitizedProfile);
         Assert.Contains("disjointness", result.Error, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public void ProfileValidator_AllowsWindowTriggerOverlapWithManagedProcesses_DefaultsEmpty_AndRejectsBlankEntries()
+    {
+        // Backwards compatibility: omitting windowTriggerProcesses deserializes to empty list and validates cleanly.
+        const string legacyJson = """
+            {
+              "id": "legacy-app",
+              "displayName": "Legacy App",
+              "triggerProcesses": ["Legacy.exe"],
+              "managedServices": [],
+              "managedProcesses": [{ "executableName": "LegacyHelper.exe", "requireIoIdle": false }]
+            }
+            """;
+
+        SuiteProfile? legacy = DaemonJsonContext.DeserializeUtf8(
+            Encoding.UTF8.GetBytes(legacyJson),
+            DaemonJsonContext.Default.SuiteProfile);
+        Assert.NotNull(legacy);
+        Assert.Empty(legacy.WindowTriggerProcesses);
+        ProfileValidationResult legacyVal = ProfileValidator.ValidateAndSanitize(legacy);
+        Assert.True(legacyVal.IsValid, legacyVal.Error);
+        Assert.Empty(legacyVal.SanitizedProfile!.WindowTriggerProcesses);
+
+        // Opt-in windowTriggerProcesses intentionally overlaps managedProcesses (e.g. Overwolf.exe).
+        var optInProfile = new SuiteProfile
+        {
+            Id = "window-optin",
+            DisplayName = "Window Opt-In",
+            TriggerProcesses = [new TriggerProcessSpec { ExecutableName = "Main.exe" }],
+            WindowTriggerProcesses = ["Helper.exe"],
+            ManagedServices = [],
+            ManagedProcesses = [new ManagedProcessSpec { ExecutableName = "Helper.exe", RequireIoIdle = false }]
+        };
+        ProfileValidationResult optInVal = ProfileValidator.ValidateAndSanitize(optInProfile);
+        Assert.True(optInVal.IsValid, optInVal.Error);
+        Assert.Equal(["Helper.exe"], optInVal.SanitizedProfile!.WindowTriggerProcesses.ToArray());
+
+        // Blank entry in windowTriggerProcesses must be rejected.
+        var badProfile = optInProfile with { WindowTriggerProcesses = ["Helper.exe", "   "] };
+        ProfileValidationResult badVal = ProfileValidator.ValidateAndSanitize(badProfile);
+        Assert.False(badVal.IsValid);
+        Assert.Null(badVal.SanitizedProfile);
     }
 
     [Fact]
@@ -1522,6 +1586,312 @@ public sealed class Phase3EngineAndProfilesTests : IDisposable
         await worker.DrainProfilesAsync(cancelFirst: false, TimeSpan.FromSeconds(3));
         Assert.Equal("LoopBroken", Assert.Single(worker.GetStatusSnapshot().Profiles).State);
         Assert.Equal(["START:CompanionSvc"], events);
+    }
+
+    [Fact]
+    public async Task SleeperWorker_WindowTrigger_CancelsGraceWakesServicesRecordsZeroStrikes_AndOnlyPublishesWhenEnabled()
+    {
+        string profilesDir = CreateOverwolfTestProfilesDir("profiles_wt_grace");
+        var events = new List<string>();
+        var fakeScm = CreateOverwolfFakeScm(events);
+        var runningProcesses = new Dictionary<uint, string>();
+
+        using var etw = new EtwProcessWatcher();
+        using var lifetime = new FakeHostApplicationLifetime();
+        using var worker = CreateOverwolfWorker(profilesDir, fakeScm, runningProcesses, events, etw, lifetime);
+
+        worker.LoadProfiles();
+        worker.InitializeProfilesFromSnapshot(runningProcesses);
+
+        // Disabled by default -> windowTriggerExes MUST be empty.
+        ServiceStatusSnapshot disabledSnap = worker.GetStatusSnapshot();
+        Assert.Empty(disabledSnap.WindowTriggerExes);
+
+        // Enable curseforge-overwolf -> windowTriggerExes exposes distinct Overwolf exes.
+        IpcResponse enableResp = await worker.SetProfileEnabledAsync("curseforge-overwolf", enabled: true, CancellationToken.None);
+        Assert.True(enableResp.Ok);
+        Assert.NotNull(enableResp.Status);
+        Assert.Equal(["Overwolf.exe", "OverwolfBrowser.exe"], enableResp.Status.WindowTriggerExes);
+        Assert.Equal("Sleeping", Assert.Single(enableResp.Status.Profiles).State);
+
+        DateTimeOffset now = DateTimeOffset.UtcNow;
+
+        // Repeat 4 standalone Overwolf launches: each enters 15s grace on Overwolf.exe spawn,
+        // then ReportWindowTriggers(["Overwolf.exe"]) cancels grace, wakes OverwolfUpdater, and records 0 strikes.
+        for (uint i = 1; i <= 4; i++)
+        {
+            events.Clear();
+            runningProcesses[500 + i] = "Overwolf.exe";
+            worker.OnProcessStarted(500 + i, "Overwolf.exe");
+            Assert.Equal("Cooldown", Assert.Single(worker.GetStatusSnapshot().Profiles).State);
+
+            now = now.AddSeconds(2);
+            IpcResponse reportResp = worker.ReportWindowTriggers(["overwolf.exe"], now);
+            Assert.True(reportResp.Ok);
+            await worker.DrainProfilesAsync(cancelFirst: false, TimeSpan.FromSeconds(3));
+
+            ProfileStatusDto activeDto = Assert.Single(worker.GetStatusSnapshot().Profiles);
+            Assert.Equal("Awake", activeDto.State);
+            Assert.Equal(1, activeDto.ActiveTriggerCount);
+            Assert.Contains("START:OverwolfUpdater", events);
+            Assert.DoesNotContain(events, e => e.StartsWith("KILL:", StringComparison.Ordinal));
+
+            // Close to tray -> empty window report -> enters 15s cooldown -> sleeps cleanly.
+            now = now.AddSeconds(5);
+            IpcResponse clearResp = worker.ReportWindowTriggers([], now);
+            Assert.True(clearResp.Ok);
+            Assert.Equal("Cooldown", Assert.Single(worker.GetStatusSnapshot().Profiles).State);
+
+            now = now.AddSeconds(15);
+            worker.TickProfiles(now, CancellationToken.None);
+            await worker.DrainProfilesAsync(cancelFirst: false, TimeSpan.FromSeconds(3));
+            Assert.Equal("Sleeping", Assert.Single(worker.GetStatusSnapshot().Profiles).State);
+            runningProcesses.Clear();
+            now = now.AddSeconds(5);
+        }
+
+        // Still 0 loop-breaker strikes: 2 expired respawns re-sleep cleanly; only the 3rd trips LoopBroken.
+        for (int strike = 1; strike <= 2; strike++)
+        {
+            worker.OnProcessStarted((uint)(600 + strike), "Overwolf.exe");
+            now = now.AddSeconds(15);
+            worker.TickProfiles(now, CancellationToken.None);
+            await worker.DrainProfilesAsync(cancelFirst: false, TimeSpan.FromSeconds(3));
+            Assert.Equal("Sleeping", Assert.Single(worker.GetStatusSnapshot().Profiles).State);
+            now = now.AddSeconds(5);
+        }
+
+        worker.OnProcessStarted(603, "Overwolf.exe");
+        now = now.AddSeconds(15);
+        worker.TickProfiles(now, CancellationToken.None);
+        Assert.Equal("LoopBroken", Assert.Single(worker.GetStatusSnapshot().Profiles).State);
+    }
+
+    [Fact]
+    public async Task SleeperWorker_WindowTrigger_BlocksManualSleep_AndSleeps15sAfterClosingToTray()
+    {
+        string profilesDir = CreateOverwolfTestProfilesDir("profiles_wt_manual");
+        var events = new List<string>();
+        var fakeScm = CreateOverwolfFakeScm(events);
+        var runningProcesses = new Dictionary<uint, string>
+        {
+            [701] = "Overwolf.exe",
+            [702] = "OverwolfHelper64.exe"
+        };
+
+        using var etw = new EtwProcessWatcher();
+        using var lifetime = new FakeHostApplicationLifetime();
+        using var worker = CreateOverwolfWorker(profilesDir, fakeScm, runningProcesses, events, etw, lifetime);
+
+        worker.LoadProfiles();
+        worker.InitializeProfilesFromSnapshot(runningProcesses);
+        await worker.SetProfileEnabledAsync("curseforge-overwolf", enabled: true, CancellationToken.None);
+
+        DateTimeOffset now = DateTimeOffset.UtcNow;
+        Assert.True(worker.ReportWindowTriggers(["OverwolfBrowser.exe"], now).Ok);
+        await worker.DrainProfilesAsync(cancelFirst: false, TimeSpan.FromSeconds(3));
+        events.Clear();
+
+        // Calling GetStatusSnapshot (e.g. from DaemonSleeper.UI.exe) must NEVER clear window triggers.
+        ServiceStatusSnapshot status = worker.GetStatusSnapshot();
+        Assert.Equal("Awake", Assert.Single(status.Profiles).State);
+        Assert.Equal(1, Assert.Single(status.Profiles).ActiveTriggerCount);
+
+        // Manual sleep refuses cleanly while visible Overwolf window is active.
+        IpcResponse blocked = await worker.ManualSleepAsync("curseforge-overwolf", CancellationToken.None);
+        Assert.False(blocked.Ok);
+        Assert.Equal("Close CurseForge / Overwolf first before sleeping.", blocked.Error);
+        Assert.Empty(events);
+        Assert.Equal("Awake", Assert.Single(blocked.Status!.Profiles).State);
+
+        // Closing to tray sends empty report -> enters 15s cooldown -> sleeps cleanly at +15s.
+        now = now.AddSeconds(4);
+        Assert.True(worker.ReportWindowTriggers([], now).Ok);
+        Assert.Equal("Cooldown", Assert.Single(worker.GetStatusSnapshot().Profiles).State);
+
+        worker.TickProfiles(now.AddSeconds(14), CancellationToken.None);
+        Assert.Equal("Cooldown", Assert.Single(worker.GetStatusSnapshot().Profiles).State);
+        Assert.Empty(events);
+
+        worker.TickProfiles(now.AddSeconds(15), CancellationToken.None);
+        await worker.DrainProfilesAsync(cancelFirst: false, TimeSpan.FromSeconds(3));
+
+        Assert.Equal("Sleeping", Assert.Single(worker.GetStatusSnapshot().Profiles).State);
+        Assert.Contains("STOP:OverwolfUpdater", events);
+        Assert.Contains("KILL:Overwolf.exe:701", events);
+        Assert.Contains("KILL:OverwolfHelper64.exe:702", events);
+    }
+
+    [Fact]
+    public async Task SleeperWorker_WindowTrigger_ExpiresLeaseAfter20SecondsWithoutHeartbeat_AndRefreshesOnKeepalive()
+    {
+        string profilesDir = CreateOverwolfTestProfilesDir("profiles_wt_lease");
+        var events = new List<string>();
+        var fakeScm = CreateOverwolfFakeScm(events);
+        var runningProcesses = new Dictionary<uint, string>
+        {
+            [801] = "Overwolf.exe"
+        };
+
+        using var etw = new EtwProcessWatcher();
+        using var lifetime = new FakeHostApplicationLifetime();
+        using var worker = CreateOverwolfWorker(profilesDir, fakeScm, runningProcesses, events, etw, lifetime);
+
+        worker.LoadProfiles();
+        worker.InitializeProfilesFromSnapshot(runningProcesses);
+        await worker.SetProfileEnabledAsync("curseforge-overwolf", enabled: true, CancellationToken.None);
+
+        DateTimeOffset t0 = DateTimeOffset.UtcNow;
+        Assert.True(worker.ReportWindowTriggers(["Overwolf.exe"], t0).Ok);
+        await worker.DrainProfilesAsync(cancelFirst: false, TimeSpan.FromSeconds(3));
+        Assert.Equal("Awake", Assert.Single(worker.GetStatusSnapshot().Profiles).State);
+
+        // Keepalive at T0+9s refreshes lease without redundant WakeServices calls.
+        events.Clear();
+        Assert.True(worker.ReportWindowTriggers(["Overwolf.exe"], t0.AddSeconds(9)).Ok);
+        await worker.DrainProfilesAsync(cancelFirst: false, TimeSpan.FromSeconds(3));
+        Assert.Empty(events);
+
+        // At T0+25s (16s after T0+9s keepalive) and T0+29s (20s exact), lease MUST remain active.
+        worker.TickProfiles(t0.AddSeconds(25), CancellationToken.None);
+        Assert.Equal("Awake", Assert.Single(worker.GetStatusSnapshot().Profiles).State);
+        worker.TickProfiles(t0.AddSeconds(29), CancellationToken.None);
+        Assert.Equal("Awake", Assert.Single(worker.GetStatusSnapshot().Profiles).State);
+
+        // At T0+30s (21s > 20s without heartbeat -> Tray crashed/exited), lease expires -> Cooldown!
+        worker.TickProfiles(t0.AddSeconds(30), CancellationToken.None);
+        ProfileStatusDto expiredDto = Assert.Single(worker.GetStatusSnapshot().Profiles);
+        Assert.Equal("Cooldown", expiredDto.State);
+        Assert.Equal(0, expiredDto.ActiveTriggerCount);
+
+        // 15s cooldown later (T0+45s) -> sleeps cleanly so profile never stays stuck Active forever.
+        worker.TickProfiles(t0.AddSeconds(45), CancellationToken.None);
+        await worker.DrainProfilesAsync(cancelFirst: false, TimeSpan.FromSeconds(3));
+        Assert.Equal("Sleeping", Assert.Single(worker.GetStatusSnapshot().Profiles).State);
+        Assert.Contains("KILL:Overwolf.exe:801", events);
+    }
+
+    [Fact]
+    public async Task SleeperWorker_WindowTrigger_ComposesWithProcessTrigger_AndClearsOnDisable()
+    {
+        string profilesDir = CreateOverwolfTestProfilesDir("profiles_wt_compose");
+        var events = new List<string>();
+        var fakeScm = CreateOverwolfFakeScm(events);
+        var runningProcesses = new Dictionary<uint, string>();
+
+        using var etw = new EtwProcessWatcher();
+        using var lifetime = new FakeHostApplicationLifetime();
+        using var worker = CreateOverwolfWorker(profilesDir, fakeScm, runningProcesses, events, etw, lifetime);
+
+        worker.LoadProfiles();
+        worker.InitializeProfilesFromSnapshot(runningProcesses);
+        await worker.SetProfileEnabledAsync("curseforge-overwolf", enabled: true, CancellationToken.None);
+
+        DateTimeOffset now = DateTimeOffset.UtcNow;
+
+        // Both CurseForge.exe (process trigger) and Overwolf.exe (visible window trigger) are active.
+        runningProcesses[901] = "CurseForge.exe";
+        runningProcesses[902] = "Overwolf.exe";
+        worker.OnProcessStarted(901, "CurseForge.exe");
+        Assert.True(worker.ReportWindowTriggers(["Overwolf.exe"], now).Ok);
+        await worker.DrainProfilesAsync(cancelFirst: false, TimeSpan.FromSeconds(3));
+
+        ProfileStatusDto bothActive = Assert.Single(worker.GetStatusSnapshot().Profiles);
+        Assert.Equal("Awake", bothActive.State);
+        Assert.Equal(2, bothActive.ActiveTriggerCount);
+
+        // Closing Overwolf Appstore while CurseForge.exe stays open keeps profile Awake (1 trigger left).
+        now = now.AddSeconds(3);
+        Assert.True(worker.ReportWindowTriggers([], now).Ok);
+        ProfileStatusDto cfOnly = Assert.Single(worker.GetStatusSnapshot().Profiles);
+        Assert.Equal("Awake", cfOnly.State);
+        Assert.Equal(1, cfOnly.ActiveTriggerCount);
+
+        // Reopen Overwolf window, then close CurseForge.exe -> profile stays Awake via Overwolf window.
+        now = now.AddSeconds(3);
+        Assert.True(worker.ReportWindowTriggers(["Overwolf.exe"], now).Ok);
+        runningProcesses.Remove(901);
+        worker.OnProcessStopped(901, "CurseForge.exe");
+        ProfileStatusDto owOnly = Assert.Single(worker.GetStatusSnapshot().Profiles);
+        Assert.Equal("Awake", owOnly.State);
+        Assert.Equal(1, owOnly.ActiveTriggerCount);
+
+        // Disabling the profile cleanly clears window-trigger state and removes it from windowTriggerExes.
+        IpcResponse disableResp = await worker.SetProfileEnabledAsync("curseforge-overwolf", enabled: false, CancellationToken.None);
+        Assert.True(disableResp.Ok);
+        Assert.NotNull(disableResp.Status);
+        Assert.Empty(disableResp.Status.WindowTriggerExes);
+        Assert.Equal("Disabled", Assert.Single(disableResp.Status.Profiles).State);
+        Assert.Equal(0, Assert.Single(disableResp.Status.Profiles).ActiveTriggerCount);
+
+        // Re-enabling when no triggers are running must NOT have a stale sentinel PID stuck Active.
+        runningProcesses.Clear();
+        IpcResponse reEnableResp = await worker.SetProfileEnabledAsync("curseforge-overwolf", enabled: true, CancellationToken.None);
+        Assert.True(reEnableResp.Ok);
+        Assert.NotNull(reEnableResp.Status);
+        Assert.Equal("Sleeping", Assert.Single(reEnableResp.Status.Profiles).State);
+        Assert.Equal(0, Assert.Single(reEnableResp.Status.Profiles).ActiveTriggerCount);
+
+        // RestoreAllInPlaceAsync also cleanly clears an active window-trigger lease and resets windowTriggerExes.
+        now = now.AddSeconds(3);
+        Assert.True(worker.ReportWindowTriggers(["Overwolf.exe"], now).Ok);
+        await worker.DrainProfilesAsync(cancelFirst: false, TimeSpan.FromSeconds(3));
+        Assert.Equal("Awake", Assert.Single(worker.GetStatusSnapshot().Profiles).State);
+
+        IpcResponse restoreResp = await worker.RestoreAllInPlaceAsync(CancellationToken.None);
+        Assert.True(restoreResp.Ok);
+        Assert.NotNull(restoreResp.Status);
+        Assert.Empty(restoreResp.Status.WindowTriggerExes);
+        Assert.Equal("Disabled", Assert.Single(restoreResp.Status.Profiles).State);
+        Assert.Equal(0, Assert.Single(restoreResp.Status.Profiles).ActiveTriggerCount);
+    }
+
+    private string CreateOverwolfTestProfilesDir(string folderName)
+    {
+        string profilesDir = Path.Combine(_tempDir, folderName);
+        Directory.CreateDirectory(profilesDir);
+        File.Copy(
+            Path.Combine(ProfilesDirectory, "curseforge-overwolf.json"),
+            Path.Combine(profilesDir, "curseforge-overwolf.json"));
+        return profilesDir;
+    }
+
+    private static FakeServiceControlManager CreateOverwolfFakeScm(List<string> events)
+    {
+        var fakeScm = new FakeServiceControlManager(events);
+        fakeScm.Services["OverwolfUpdater"] = new ServiceConfigInfo(
+            ServiceOperationStatus.Success,
+            ServiceStartMode.Manual,
+            DelayedAutostart: false,
+            CurrentState: ServiceControlManager.ServiceStopped);
+        return fakeScm;
+    }
+
+    private SleeperWorker CreateOverwolfWorker(
+        string profilesDir,
+        FakeServiceControlManager fakeScm,
+        Dictionary<uint, string> runningProcesses,
+        List<string> events,
+        EtwProcessWatcher etw,
+        FakeHostApplicationLifetime lifetime)
+    {
+        var baselineStore = new BaselineStore(_baselinePath);
+        var settingsStore = new SettingsStore(Path.Combine(_tempDir, Path.GetFileName(profilesDir) + "_settings.json"));
+        return new SleeperWorker(
+            new SleeperOptions(DryRun: false, ConsoleMode: true, ProfilesDirectory: profilesDir),
+            baselineStore,
+            settingsStore,
+            fakeScm,
+            new IoGuard(),
+            etw,
+            lifetime,
+            Microsoft.Extensions.Logging.Abstractions.NullLogger<SleeperWorker>.Instance,
+            getRunningProcesses: () => new Dictionary<uint, string>(runningProcesses),
+            terminateProcess: (pid, exe, _) =>
+            {
+                events.Add($"KILL:{exe}:{pid}");
+                return new ProcessTerminationOutcome(Terminated: true, FreedBytes: 64UL * 1024 * 1024);
+            });
     }
 
     private sealed class FakeHostApplicationLifetime : Microsoft.Extensions.Hosting.IHostApplicationLifetime, IDisposable

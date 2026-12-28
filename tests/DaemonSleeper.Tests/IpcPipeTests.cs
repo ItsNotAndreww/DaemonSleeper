@@ -53,6 +53,25 @@ public sealed class IpcPipeTests : IDisposable
             Assert.True(IpcRequestValidator.TryValidate(decoded, out string? error), error);
         }
 
+        // ReportWindowTriggers round-trips both populated and empty activeWindowExes lists.
+        foreach (string[] exes in new[] { new[] { "Overwolf.exe", "OverwolfBrowser.exe" }, Array.Empty<string>() })
+        {
+            var req = new IpcRequest { Command = IpcCommand.ReportWindowTriggers, ActiveWindowExes = exes };
+            byte[] utf8 = JsonSerializer.SerializeToUtf8Bytes(req, DaemonJsonContext.Compact.IpcRequest);
+            string json = Encoding.UTF8.GetString(utf8);
+
+            Assert.DoesNotContain('\n', json);
+            Assert.DoesNotContain('\r', json);
+            Assert.Contains("\"activeWindowExes\"", json, StringComparison.Ordinal);
+
+            IpcRequest? decoded = DaemonJsonContext.DeserializeUtf8(utf8, DaemonJsonContext.Compact.IpcRequest);
+            Assert.NotNull(decoded);
+            Assert.Equal(IpcCommand.ReportWindowTriggers, decoded.Command);
+            Assert.NotNull(decoded.ActiveWindowExes);
+            Assert.Equal(exes, decoded.ActiveWindowExes);
+            Assert.True(IpcRequestValidator.TryValidate(decoded, out string? error), error);
+        }
+
         IpcResponse originalResponse = new()
         {
             Ok = true,
@@ -76,7 +95,8 @@ public sealed class IpcPipeTests : IDisposable
                         CooldownRemainingSeconds = 0,
                         RamSavedBytes = 128UL * 1024 * 1024
                     }
-                ]
+                ],
+                WindowTriggerExes = ["Overwolf.exe", "OverwolfBrowser.exe"]
             },
             RestoreResult = new RestoreAllResult
             {
@@ -103,7 +123,17 @@ public sealed class IpcPipeTests : IDisposable
         Assert.True(decodedResponse.Status.Profiles[0].DefaultEnabled);
         Assert.True(decodedResponse.Status.Profiles[0].IsInstalled);
         Assert.Equal("Pauses Adobe background sync until reopened.", decodedResponse.Status.Profiles[0].UiWarning);
+        Assert.Equal(["Overwolf.exe", "OverwolfBrowser.exe"], decodedResponse.Status.WindowTriggerExes);
         Assert.Equal(2, decodedResponse.RestoreResult?.RestoredServices);
+
+        // Backwards compatibility: ServiceStatusSnapshot omitting windowTriggerExes deserializes to empty non-null list.
+        const string legacyStatusJson = """{"ok":true,"status":{"dryRun":false,"serverTimestampUtc":"2026-12-24T12:00:00+00:00","totalRamSavedBytes":0,"profiles":[]}}""";
+        IpcResponse? legacyDecoded = DaemonJsonContext.DeserializeUtf8(
+            Encoding.UTF8.GetBytes(legacyStatusJson),
+            DaemonJsonContext.Compact.IpcResponse);
+        Assert.NotNull(legacyDecoded?.Status);
+        Assert.NotNull(legacyDecoded.Status.WindowTriggerExes);
+        Assert.Empty(legacyDecoded.Status.WindowTriggerExes);
     }
 
     [Theory]
@@ -129,12 +159,39 @@ public sealed class IpcPipeTests : IDisposable
     [InlineData("""{"command":"WakeProfile","profileId":"../adobe-cc"}""")]
     [InlineData("""{"command":"SleepProfile","profileId":"adobe\\cc"}""")]
     [InlineData("""{"command":"WakeProfile","profileId":"adobe-cc","enabled":true}""")]
+    [InlineData("""{"command":"GetStatus","activeWindowExes":["Overwolf.exe"]}""")]
+    [InlineData("""{"command":"RestoreAll","activeWindowExes":[]}""")]
+    [InlineData("""{"command":"SetProfileEnabled","profileId":"adobe-cc","enabled":false,"activeWindowExes":[]}""")]
+    [InlineData("""{"command":"WakeProfile","profileId":"adobe-cc","activeWindowExes":[]}""")]
+    [InlineData("""{"command":"ReportWindowTriggers"}""")]
+    [InlineData("""{"command":"ReportWindowTriggers","profileId":"curseforge-overwolf","activeWindowExes":[]}""")]
+    [InlineData("""{"command":"ReportWindowTriggers","enabled":true,"activeWindowExes":[]}""")]
+    [InlineData("""{"command":"ReportWindowTriggers","activeWindowExes":[null]}""")]
+    [InlineData("""{"command":"ReportWindowTriggers","activeWindowExes":[" "]}""")]
+    [InlineData("""{"command":"ReportWindowTriggers","activeWindowExes":["Overwolf\u0007.exe"]}""")]
+    [InlineData("""{"command":"ReportWindowTriggers","activeWindowExes":["C:\\Overwolf.exe"]}""")]
+    [InlineData("""{"command":"ReportWindowTriggers","activeWindowExes":["../Overwolf.exe"]}""")]
     public void IpcRequestValidator_RejectsInvalidOrUnsafePayloads(string rawJson)
     {
         byte[] utf8 = Encoding.UTF8.GetBytes(rawJson);
         IpcRequest? req = DaemonJsonContext.DeserializeUtf8(utf8, DaemonJsonContext.Compact.IpcRequest);
         Assert.False(IpcRequestValidator.TryValidate(req, out string? error));
         Assert.False(string.IsNullOrWhiteSpace(error));
+    }
+
+    [Fact]
+    public void IpcRequestValidator_EnforcesWindowTriggerExeCountCap()
+    {
+        string[] sixtyFour = Enumerable.Range(1, 64).Select(i => $"App{i}.exe").ToArray();
+        Assert.True(IpcRequestValidator.TryValidate(
+            new IpcRequest { Command = IpcCommand.ReportWindowTriggers, ActiveWindowExes = sixtyFour },
+            out string? okErr), okErr);
+
+        string[] sixtyFive = Enumerable.Range(1, 65).Select(i => $"App{i}.exe").ToArray();
+        Assert.False(IpcRequestValidator.TryValidate(
+            new IpcRequest { Command = IpcCommand.ReportWindowTriggers, ActiveWindowExes = sixtyFive },
+            out string? capErr));
+        Assert.False(string.IsNullOrWhiteSpace(capErr));
     }
 
     [Fact]
@@ -282,6 +339,21 @@ public sealed class IpcPipeTests : IDisposable
             Assert.True(toggle.ServiceOnline);
             Assert.True(toggle.Response!.Ok);
             Assert.False(toggle.Response.Status!.Profiles[0].Enabled);
+
+            // ReportWindowTriggers round-trips over the named pipe without GetStatus clearing it.
+            IpcClientResult report = await client.ReportWindowTriggersAsync(["Overwolf.exe"]);
+            Assert.True(report.ServiceOnline, report.TransportError);
+            Assert.True(report.Response!.Ok);
+            Assert.Equal(["Overwolf.exe"], controller.LastReportedWindowExes);
+
+            IpcClientResult statusAfterReport = await client.GetStatusAsync();
+            Assert.True(statusAfterReport.ServiceOnline);
+            Assert.Equal(["Overwolf.exe"], controller.LastReportedWindowExes);
+
+            IpcClientResult clearReport = await client.ReportWindowTriggersAsync([]);
+            Assert.True(clearReport.ServiceOnline, clearReport.TransportError);
+            Assert.True(clearReport.Response!.Ok);
+            Assert.Empty(controller.LastReportedWindowExes);
         }
         finally
         {
@@ -532,6 +604,13 @@ public sealed class IpcPipeTests : IDisposable
         private bool _enabled = true;
         private string _state = "Sleeping";
         public int SimulatedActiveTriggers { get; set; }
+        public IReadOnlyList<string> LastReportedWindowExes { get; private set; } = [];
+
+        public IpcResponse ReportWindowTriggers(IReadOnlyList<string> activeWindowExes)
+        {
+            LastReportedWindowExes = [.. activeWindowExes];
+            return new IpcResponse { Ok = true };
+        }
 
         public ServiceStatusSnapshot GetStatusSnapshot() => new()
         {

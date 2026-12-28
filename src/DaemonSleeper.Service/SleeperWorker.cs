@@ -15,6 +15,8 @@ public sealed record SleeperOptions(bool DryRun, bool ConsoleMode, string? Profi
 
 public sealed partial class SleeperWorker : BackgroundService, ISleeperController
 {
+    internal const uint WindowTriggerSentinelPid = uint.MaxValue;
+    internal static readonly TimeSpan WindowTriggerLeaseTimeout = TimeSpan.FromSeconds(20);
     private const uint ProcessTerminate = 0x0001;
     private const uint ProcessQueryLimitedInformation = 0x1000;
     private static readonly TimeSpan InstallDetectionCacheTtl = TimeSpan.FromSeconds(30);
@@ -172,6 +174,17 @@ public sealed partial class SleeperWorker : BackgroundService, ISleeperControlle
                 continue;
             }
 
+            if (runtime.HasWindowTriggers &&
+                runtime.TryExpireWindowTriggerLease(now, WindowTriggerLeaseTimeout, out StateTransitionResult expiredLease))
+            {
+                _logger.LogWarning(
+                    "Profile '{Id}' window-trigger lease expired after >{Seconds}s without heartbeat: {Prev} -> {Next}.",
+                    runtime.Profile.Id,
+                    (int)WindowTriggerLeaseTimeout.TotalSeconds,
+                    expiredLease.PreviousState,
+                    expiredLease.NewState);
+            }
+
             StateTransitionResult result = runtime.StateMachine.OnTick(now);
             if (result.Action != ProfileAction.None)
             {
@@ -209,11 +222,26 @@ public sealed partial class SleeperWorker : BackgroundService, ISleeperControlle
         DateTimeOffset now = DateTimeOffset.UtcNow;
         ProfileRuntime[] profiles = _profiles;
         List<ProfileStatusDto> items = new(profiles.Length);
+        List<string>? windowTriggerExes = null;
+        HashSet<string>? seenWindowTriggerExes = null;
         ulong totalRamSaved = 0;
 
         foreach (ProfileRuntime runtime in profiles)
         {
             bool enabled = runtime.IsEnabled;
+            if (enabled && runtime.HasWindowTriggers)
+            {
+                windowTriggerExes ??= [];
+                seenWindowTriggerExes ??= new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                foreach (string exe in runtime.Profile.WindowTriggerProcesses)
+                {
+                    if (seenWindowTriggerExes.Add(exe))
+                    {
+                        windowTriggerExes.Add(exe);
+                    }
+                }
+            }
+
             ProfileState smState = runtime.StateMachine.State;
             DateTimeOffset? cooldownEnds = runtime.StateMachine.CooldownEndsAt;
             int cooldownRemaining = enabled && smState == ProfileState.Cooldown && cooldownEnds.HasValue
@@ -246,8 +274,56 @@ public sealed partial class SleeperWorker : BackgroundService, ISleeperControlle
             DryRun = _options.DryRun,
             ServerTimestampUtc = now,
             TotalRamSavedBytes = totalRamSaved,
-            Profiles = items
+            Profiles = items,
+            WindowTriggerExes = windowTriggerExes ?? (IReadOnlyList<string>)[]
         };
+    }
+
+    public IpcResponse ReportWindowTriggers(IReadOnlyList<string> activeWindowExes) =>
+        ReportWindowTriggers(activeWindowExes, DateTimeOffset.UtcNow);
+
+    internal IpcResponse ReportWindowTriggers(IReadOnlyList<string> activeWindowExes, DateTimeOffset now)
+    {
+        ArgumentNullException.ThrowIfNull(activeWindowExes);
+
+        foreach (ProfileRuntime runtime in _profiles)
+        {
+            if (!runtime.HasWindowTriggers || !runtime.IsEnabled)
+            {
+                continue;
+            }
+
+            bool matched = runtime.MatchesAnyWindowTriggerExe(activeWindowExes);
+            if (!runtime.ApplyWindowTriggerReport(matched, now, out StateTransitionResult transition))
+            {
+                continue;
+            }
+
+            if (matched)
+            {
+                if (transition.PreviousState != transition.NewState || transition.Action != ProfileAction.None)
+                {
+                    _logger.LogInformation(
+                        "Profile '{Id}' visible window trigger active: {Prev} -> {Next} (Action={Action}).",
+                        runtime.Profile.Id,
+                        transition.PreviousState,
+                        transition.NewState,
+                        transition.Action);
+                    HandleAction(runtime, transition, _hostLifetime.ApplicationStopping);
+                }
+            }
+            else if (transition.PreviousState != transition.NewState)
+            {
+                _logger.LogInformation(
+                    "Profile '{Id}' visible window trigger cleared: {Prev} -> {Next} ({Cooldown}s cooldown).",
+                    runtime.Profile.Id,
+                    transition.PreviousState,
+                    transition.NewState,
+                    runtime.Profile.CooldownSeconds);
+            }
+        }
+
+        return new IpcResponse { Ok = true };
     }
 
     public async Task<IpcResponse> SetProfileEnabledAsync(
@@ -278,6 +354,7 @@ public sealed partial class SleeperWorker : BackgroundService, ISleeperControlle
                 }
 
                 runtime.SetEnabled(false);
+                runtime.ClearWindowTriggerLease();
                 runtime.CancelAll();
                 runtime.StateMachine.Reset(ProfileState.Sleeping);
 
@@ -295,6 +372,7 @@ public sealed partial class SleeperWorker : BackgroundService, ISleeperControlle
 
             if (!runtime.IsEnabled)
             {
+                runtime.ClearWindowTriggerLease();
                 IReadOnlyDictionary<uint, string> preSnapshot = _getRunningProcesses();
                 InitializeProfileFromSnapshot(runtime, preSnapshot, DateTimeOffset.UtcNow);
                 runtime.SetEnabled(true);
@@ -472,6 +550,7 @@ public sealed partial class SleeperWorker : BackgroundService, ISleeperControlle
             {
                 await runtime.ActionGate.WaitAsync(cancellationToken).ConfigureAwait(false);
                 acquired.Add(runtime);
+                runtime.ClearWindowTriggerLease();
                 runtime.StateMachine.Reset(ProfileState.Sleeping);
             }
 
@@ -1319,8 +1398,10 @@ public sealed partial class SleeperWorker : BackgroundService, ISleeperControlle
         private readonly Lock _ctsGate = new();
         private readonly Lock _tasksGate = new();
         private readonly Lock _installGate = new();
+        private readonly Lock _windowTriggerGate = new();
         private readonly HashSet<Task> _inflightTasks = [];
         private readonly Dictionary<string, List<TriggerProcessSpec>> _triggersByExe;
+        private readonly HashSet<string> _windowTriggerExes;
         private readonly Dictionary<string, List<ManagedProcessSpec>> _managedByExe;
         private readonly Dictionary<string, List<ManagedProcessSpec>> _ioGuardedByExe;
         private CancellationTokenSource? _ioGuardCts;
@@ -1332,6 +1413,8 @@ public sealed partial class SleeperWorker : BackgroundService, ISleeperControlle
         private bool _hasCachedInstall;
         private bool _cachedIsInstalled;
         private DateTimeOffset _lastInstallCheckUtc;
+        private bool _windowTriggerActive;
+        private DateTimeOffset? _windowTriggerLeaseUtc;
 
         public ProfileRuntime(SuiteProfile profile, bool initialEnabled)
         {
@@ -1349,6 +1432,8 @@ public sealed partial class SleeperWorker : BackgroundService, ISleeperControlle
 
                 list.Add(trigger);
             }
+
+            _windowTriggerExes = new HashSet<string>(profile.WindowTriggerProcesses, StringComparer.OrdinalIgnoreCase);
 
             _managedByExe = new Dictionary<string, List<ManagedProcessSpec>>(StringComparer.OrdinalIgnoreCase);
             _ioGuardedByExe = new Dictionary<string, List<ManagedProcessSpec>>(StringComparer.OrdinalIgnoreCase);
@@ -1384,10 +1469,105 @@ public sealed partial class SleeperWorker : BackgroundService, ISleeperControlle
 
         public SuiteProfile Profile { get; }
         public bool HasIoGuardedProcesses { get; }
+        public bool HasWindowTriggers => _windowTriggerExes.Count > 0;
         public ProfileStateMachine StateMachine { get; }
         public SemaphoreSlim ActionGate { get; } = new(1, 1);
         public bool IsSleepPassActive => Volatile.Read(ref _sleepPassActive) > 0;
         public bool IsEnabled => Volatile.Read(ref _enabled) != 0;
+
+        public bool MatchesAnyWindowTriggerExe(IReadOnlyList<string> activeWindowExes)
+        {
+            if (_windowTriggerExes.Count == 0 || activeWindowExes.Count == 0)
+            {
+                return false;
+            }
+
+            foreach (string exe in activeWindowExes)
+            {
+                if (!string.IsNullOrWhiteSpace(exe) && _windowTriggerExes.Contains(exe))
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        public bool ApplyWindowTriggerReport(bool matched, DateTimeOffset now, out StateTransitionResult transition)
+        {
+            lock (_windowTriggerGate)
+            {
+                if (!IsEnabled)
+                {
+                    _windowTriggerActive = false;
+                    _windowTriggerLeaseUtc = null;
+                    transition = default;
+                    return false;
+                }
+
+                if (matched)
+                {
+                    _windowTriggerLeaseUtc = now;
+                    if (_windowTriggerActive)
+                    {
+                        transition = default;
+                        return false;
+                    }
+
+                    _windowTriggerActive = true;
+                    UpdateInstallCache(isInstalled: true, now);
+                    transition = StateMachine.OnTriggerStarted(WindowTriggerSentinelPid, now);
+                    return true;
+                }
+
+                if (!_windowTriggerActive)
+                {
+                    _windowTriggerLeaseUtc = null;
+                    transition = default;
+                    return false;
+                }
+
+                _windowTriggerActive = false;
+                _windowTriggerLeaseUtc = null;
+                transition = StateMachine.OnTriggerStopped(WindowTriggerSentinelPid, now);
+                return true;
+            }
+        }
+
+        public bool TryExpireWindowTriggerLease(
+            DateTimeOffset now,
+            TimeSpan leaseTimeout,
+            out StateTransitionResult transition)
+        {
+            lock (_windowTriggerGate)
+            {
+                if (!IsEnabled || !_windowTriggerActive || _windowTriggerLeaseUtc is not { } leaseUtc)
+                {
+                    transition = default;
+                    return false;
+                }
+
+                if ((now - leaseUtc) <= leaseTimeout)
+                {
+                    transition = default;
+                    return false;
+                }
+
+                _windowTriggerActive = false;
+                _windowTriggerLeaseUtc = null;
+                transition = StateMachine.OnTriggerStopped(WindowTriggerSentinelPid, now);
+                return true;
+            }
+        }
+
+        public void ClearWindowTriggerLease()
+        {
+            lock (_windowTriggerGate)
+            {
+                _windowTriggerActive = false;
+                _windowTriggerLeaseUtc = null;
+            }
+        }
 
         public bool HasTriggerExeName(string exeName) =>
             !string.IsNullOrWhiteSpace(exeName) && _triggersByExe.ContainsKey(exeName);

@@ -280,6 +280,122 @@ public sealed class NativeStructLayoutTests
         Assert.Equal(48, Unsafe.SizeOf<NativeTrayInterop.MSG>());
         Assert.Equal(32, Unsafe.SizeOf<NativeTrayInterop.ICONINFO>());
         Assert.Equal(124, Unsafe.SizeOf<NativeTrayInterop.BITMAPV5HEADER>());
+        Assert.Equal(16, Unsafe.SizeOf<VisibleWindowScanner.RECT>());
+    }
+
+    [Theory]
+    [InlineData(false, 0, false, false, 800, 600, false)] // invisible
+    [InlineData(true, VisibleWindowScanner.WS_EX_TOOLWINDOW, false, false, 800, 600, false)] // tool window
+    [InlineData(true, 0, true, false, 800, 600, false)] // cloaked by DWM
+    [InlineData(true, 0, false, false, 1, 1, false)] // 1x1 hidden helper window
+    [InlineData(true, 0, false, false, 49, 50, false)] // below 50px width threshold
+    [InlineData(true, 0, false, false, 50, 49, false)] // below 50px height threshold
+    [InlineData(true, 0, false, false, 50, 50, true)] // minimum visible window
+    [InlineData(true, 0, false, false, 1280, 720, true)] // standard visible app window
+    [InlineData(true, 0, false, true, 0, 0, true)] // minimized taskbar window stays Active
+    [InlineData(true, 0, false, true, -32000, -32000, true)] // minimized window with off-screen rect
+    [InlineData(true, VisibleWindowScanner.WS_EX_TOOLWINDOW, false, true, 0, 0, false)] // iconic tool window still excluded
+    [InlineData(true, 0, true, true, 0, 0, false)] // cloaked iconic window still excluded
+    public void VisibleWindowScanner_ShouldIncludeWindow_FiltersHiddenToolCloakedTinyAndKeepsMinimized(
+        bool isVisible,
+        int exStyle,
+        bool isCloaked,
+        bool isIconic,
+        int width,
+        int height,
+        bool expected)
+    {
+        Assert.Equal(
+            expected,
+            VisibleWindowScanner.ShouldIncludeWindow(isVisible, exStyle, isCloaked, isIconic, width, height));
+    }
+
+    [Fact]
+    public void VisibleWindowScanner_ExtractFileName_HandlesWindowsForwardSlashAndBareNames()
+    {
+        Assert.Equal("Overwolf.exe", VisibleWindowScanner.ExtractFileName(@"C:\Program Files (x86)\Overwolf\Overwolf.exe").ToString());
+        Assert.Equal("OverwolfBrowser.exe", VisibleWindowScanner.ExtractFileName("C:/Overwolf/OverwolfBrowser.exe").ToString());
+        Assert.Equal("Overwolf.exe", VisibleWindowScanner.ExtractFileName("Overwolf.exe").ToString());
+        Assert.Equal(string.Empty, VisibleWindowScanner.ExtractFileName(@"C:\Overwolf\").ToString());
+    }
+
+    [Fact]
+    public void VisibleWindowScanner_EmptyWatchListReturnsEmpty_AndRepeatedProcessQueriesDoNotLeakHandles()
+    {
+        var scanner = new VisibleWindowScanner();
+        var matches = new List<string> { "Stale.exe" };
+
+        // Empty watch list returns immediately and clears output list without calling EnumWindows.
+        scanner.Scan([], matches);
+        Assert.Empty(matches);
+
+        // Live desktop scan smoke check with non-matching exe.
+        string[] nonMatchingWatched = ["DaemonSleeper_NonExistent_Window_Probe.exe"];
+        scanner.Scan(nonMatchingWatched, matches);
+        Assert.Empty(matches);
+
+        // Deterministic Win32 OpenProcess + QueryFullProcessImageNameW + CloseHandle check against
+        // current PID (runs reliably even on headless CI with 0 visible windows).
+        string currentExe = Path.GetFileName(Environment.ProcessPath ?? string.Empty);
+        Assert.False(string.IsNullOrWhiteSpace(currentExe));
+        string[] matchingWatched = [currentExe.ToUpperInvariant()];
+        uint currentPid = (uint)Environment.ProcessId;
+
+        Assert.True(scanner.TryMatchProcessExecutable(currentPid, matchingWatched, out string? matched));
+        Assert.Equal(matchingWatched[0], matched);
+        Assert.False(scanner.TryMatchProcessExecutable(currentPid, nonMatchingWatched, out _));
+
+        using Process current = Process.GetCurrentProcess();
+        current.Refresh();
+        int handlesBefore = current.HandleCount;
+
+        // 600 positive + 600 negative = 1,200 OpenProcess/CloseHandle pairs; any real handle leak
+        // adds +1,200 handles, easily exceeding parallel xUnit process-wide handle jitter (< 100).
+        for (int i = 0; i < 600; i++)
+        {
+            Assert.True(scanner.TryMatchProcessExecutable(currentPid, matchingWatched, out _));
+            Assert.False(scanner.TryMatchProcessExecutable(currentPid, nonMatchingWatched, out _));
+        }
+
+        current.Refresh();
+        int handlesAfter = current.HandleCount;
+        Assert.True(
+            handlesAfter - handlesBefore < 100,
+            $"Handle count climbed unexpectedly across 1,200 process queries: before={handlesBefore}, after={handlesAfter}.");
+    }
+
+    [Fact]
+    public void TrayHost_ShouldSendWindowTriggerReport_SendsOnChangeAnd9sKeepalive_SkipsIdleEmpty()
+    {
+        const long keepaliveMs = 9000;
+
+        // Idle & empty: must NOT send unnecessary pipe traffic.
+        Assert.False(TrayHost.ShouldSendWindowTriggerReport([], [], hasReported: false, nowTicksMs: 1000, lastReportTickMs: 0, keepaliveMs));
+        Assert.False(TrayHost.ShouldSendWindowTriggerReport([], [], hasReported: true, nowTicksMs: 50000, lastReportTickMs: 1000, keepaliveMs));
+
+        // Transition empty -> non-empty: MUST send immediately.
+        Assert.True(TrayHost.ShouldSendWindowTriggerReport(["Overwolf.exe"], [], hasReported: false, nowTicksMs: 1000, lastReportTickMs: 0, keepaliveMs));
+
+        // Unchanged non-empty before 9s keepalive (case-insensitive, order-independent): skip.
+        Assert.False(TrayHost.ShouldSendWindowTriggerReport(
+            ["overwolf.exe", "OverwolfBrowser.exe"],
+            ["OverwolfBrowser.exe", "Overwolf.exe"],
+            hasReported: true,
+            nowTicksMs: 9999,
+            lastReportTickMs: 1000,
+            keepaliveMs));
+
+        // Unchanged non-empty at >= 9s keepalive: MUST send lease keepalive.
+        Assert.True(TrayHost.ShouldSendWindowTriggerReport(
+            ["Overwolf.exe"],
+            ["Overwolf.exe"],
+            hasReported: true,
+            nowTicksMs: 10000,
+            lastReportTickMs: 1000,
+            keepaliveMs));
+
+        // Transition non-empty -> empty (closed to tray): MUST send immediately.
+        Assert.True(TrayHost.ShouldSendWindowTriggerReport([], ["Overwolf.exe"], hasReported: true, nowTicksMs: 4000, lastReportTickMs: 1000, keepaliveMs));
     }
 
     [Fact]

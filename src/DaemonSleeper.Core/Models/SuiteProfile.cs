@@ -5,6 +5,8 @@ namespace DaemonSleeper.Core.Models;
 
 public sealed record SuiteProfile
 {
+    private readonly IReadOnlyList<string> _windowTriggerProcesses = [];
+
     public required string Id { get; init; }
     public required string DisplayName { get; init; }
     public bool DefaultEnabled { get; init; } = true;
@@ -12,6 +14,11 @@ public sealed record SuiteProfile
     public IReadOnlyList<string> DetectServices { get; init; } = [];
     public IReadOnlyList<string> DetectPaths { get; init; } = [];
     public required IReadOnlyList<TriggerProcessSpec> TriggerProcesses { get; init; }
+    public IReadOnlyList<string> WindowTriggerProcesses
+    {
+        get => _windowTriggerProcesses;
+        init => _windowTriggerProcesses = value ?? [];
+    }
     public required IReadOnlyList<ManagedServiceSpec> ManagedServices { get; init; }
     public required IReadOnlyList<ManagedProcessSpec> ManagedProcesses { get; init; }
     public int CooldownSeconds { get; init; } = 60;

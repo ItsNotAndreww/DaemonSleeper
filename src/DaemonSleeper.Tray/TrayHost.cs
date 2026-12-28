@@ -13,7 +13,10 @@ internal sealed class TrayHost : IDisposable
     private const uint WmTrayIcon = NativeTrayInterop.WM_APP + 1;
     private const uint WmDrainQueue = NativeTrayInterop.WM_APP + 2;
     private const nuint TimerIdPoll = 1;
+    private const nuint TimerIdWindowScan = 2;
     private const uint IdlePollIntervalMs = 5000;
+    private const uint WindowScanIntervalMs = 3000;
+    private const long WindowTriggerKeepaliveIntervalMs = 9000;
 
     private static TrayHost? s_instance;
 
@@ -22,6 +25,8 @@ internal sealed class TrayHost : IDisposable
     private readonly CancellationTokenSource _lifetimeCts = new();
     private readonly ConcurrentQueue<Action> _uiQueue = new();
     private readonly Dictionary<string, string> _lastSeenStates = new(StringComparer.OrdinalIgnoreCase);
+    private readonly VisibleWindowScanner _windowScanner = new();
+    private readonly List<string> _matchedWindowExesBuffer = [];
 
     private nint _hInstance;
     private nint _hWnd;
@@ -49,6 +54,12 @@ internal sealed class TrayHost : IDisposable
     private bool _trayAdded;
     private bool _startupWorkingSetTrimmed;
     private long _lastUiLaunchTickMs;
+    private string[] _watchedWindowExes = [];
+    private string[] _lastReportedWindowExes = [];
+    private bool _windowScanTimerActive;
+    private bool _windowReportInFlight;
+    private bool _hasReportedWindowTriggers;
+    private long _lastWindowReportTickMs;
     private bool _disposed;
 
     public TrayHost()
@@ -174,10 +185,19 @@ internal sealed class TrayHost : IDisposable
                     return 0;
                 }
 
-                if (msg == NativeTrayInterop.WM_TIMER && wParam == TimerIdPoll)
+                if (msg == NativeTrayInterop.WM_TIMER)
                 {
-                    host.StartPollStatus();
-                    return 0;
+                    if (wParam == TimerIdPoll)
+                    {
+                        host.StartPollStatus();
+                        return 0;
+                    }
+
+                    if (wParam == TimerIdWindowScan)
+                    {
+                        host.ScanAndReportWindowTriggers();
+                        return 0;
+                    }
                 }
 
                 if (host._wmTaskbarCreated != 0 && msg == host._wmTaskbarCreated)
@@ -438,6 +458,7 @@ internal sealed class TrayHost : IDisposable
         {
             _serviceOnline = false;
             _lastSnapshot = null;
+            UpdateWatchedWindowExes([]);
             UpdateTrayVisuals();
             return;
         }
@@ -447,9 +468,158 @@ internal sealed class TrayHost : IDisposable
         {
             _lastSnapshot = result.Response.Status;
             CheckActionableStateTransitions(_lastSnapshot);
+            UpdateWatchedWindowExes(_lastSnapshot.WindowTriggerExes);
         }
 
         UpdateTrayVisuals();
+    }
+
+    internal static bool ShouldSendWindowTriggerReport(
+        IReadOnlyList<string> currentMatches,
+        IReadOnlyList<string> lastReportedMatches,
+        bool hasReported,
+        long nowTicksMs,
+        long lastReportTickMs,
+        long keepaliveIntervalMs)
+    {
+        if (!AreExeSetsEqual(currentMatches, lastReportedMatches))
+        {
+            return true;
+        }
+
+        if (currentMatches.Count == 0)
+        {
+            return false;
+        }
+
+        return !hasReported || (nowTicksMs - lastReportTickMs) >= keepaliveIntervalMs;
+    }
+
+    private static bool AreExeSetsEqual(IReadOnlyList<string> left, IReadOnlyList<string> right)
+    {
+        for (int i = 0; i < left.Count; i++)
+        {
+            if (!ContainsIgnoreCase(right, left[i]))
+            {
+                return false;
+            }
+        }
+
+        for (int i = 0; i < right.Count; i++)
+        {
+            if (!ContainsIgnoreCase(left, right[i]))
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    private static bool ContainsIgnoreCase(IReadOnlyList<string> items, string value)
+    {
+        for (int i = 0; i < items.Count; i++)
+        {
+            if (items[i].Equals(value, StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private void UpdateWatchedWindowExes(IReadOnlyList<string> nextWatched)
+    {
+        if (nextWatched.Count == 0)
+        {
+            if (_watchedWindowExes.Length > 0 || _windowScanTimerActive)
+            {
+                _watchedWindowExes = [];
+                _lastReportedWindowExes = [];
+                _hasReportedWindowTriggers = false;
+                _lastWindowReportTickMs = 0;
+
+                if (_windowScanTimerActive && _hWnd != 0)
+                {
+                    _ = NativeTrayInterop.KillTimer(_hWnd, TimerIdWindowScan);
+                    _windowScanTimerActive = false;
+                }
+            }
+
+            return;
+        }
+
+        bool changed = !AreExeSetsEqual(_watchedWindowExes, nextWatched);
+        if (changed)
+        {
+            _watchedWindowExes = [.. nextWatched];
+        }
+
+        if (!_windowScanTimerActive && _hWnd != 0)
+        {
+            if (NativeTrayInterop.SetTimer(_hWnd, TimerIdWindowScan, WindowScanIntervalMs, 0) != 0)
+            {
+                _windowScanTimerActive = true;
+            }
+
+            ScanAndReportWindowTriggers();
+        }
+        else if (changed)
+        {
+            ScanAndReportWindowTriggers();
+        }
+    }
+
+    private void ScanAndReportWindowTriggers()
+    {
+        if (_disposed || !_serviceOnline || _watchedWindowExes.Length == 0 || _windowReportInFlight)
+        {
+            return;
+        }
+
+        _windowScanner.Scan(_watchedWindowExes, _matchedWindowExesBuffer);
+        long nowTicks = Environment.TickCount64;
+
+        if (!ShouldSendWindowTriggerReport(
+            _matchedWindowExesBuffer,
+            _lastReportedWindowExes,
+            _hasReportedWindowTriggers,
+            nowTicks,
+            _lastWindowReportTickMs,
+            WindowTriggerKeepaliveIntervalMs))
+        {
+            return;
+        }
+
+        string[] payload = _matchedWindowExesBuffer.Count == 0 ? [] : [.. _matchedWindowExesBuffer];
+        string[] watchedAtDispatch = _watchedWindowExes;
+        _windowReportInFlight = true;
+        CancellationToken ct = _lifetimeCts.Token;
+
+        _ = Task.Run(async () =>
+        {
+            IpcClientResult result = await SafeInvokeIpcAsync(
+                () => _client.ReportWindowTriggersAsync(payload, ct)).ConfigureAwait(false);
+            PostToUiThread(() =>
+            {
+                _windowReportInFlight = false;
+                if (_disposed ||
+                    !_serviceOnline ||
+                    _watchedWindowExes.Length == 0 ||
+                    !ReferenceEquals(_watchedWindowExes, watchedAtDispatch))
+                {
+                    return;
+                }
+
+                if (result.ServiceOnline && result.Response is { Ok: true })
+                {
+                    _lastReportedWindowExes = payload;
+                    _hasReportedWindowTriggers = true;
+                    _lastWindowReportTickMs = nowTicks;
+                }
+            });
+        });
     }
 
     private void CheckActionableStateTransitions(ServiceStatusSnapshot snapshot)
@@ -865,6 +1035,11 @@ internal sealed class TrayHost : IDisposable
 
         Volatile.Write(ref _hWnd, 0);
         _ = NativeTrayInterop.KillTimer(hWnd, TimerIdPoll);
+        if (_windowScanTimerActive)
+        {
+            _ = NativeTrayInterop.KillTimer(hWnd, TimerIdWindowScan);
+            _windowScanTimerActive = false;
+        }
 
         if (_trayAdded)
         {

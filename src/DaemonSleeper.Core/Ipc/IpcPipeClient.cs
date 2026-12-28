@@ -67,6 +67,21 @@ public sealed class IpcPipeClient
             readTimeoutOverride: _extendedReadTimeout,
             cancellationToken);
 
+    public Task<IpcClientResult> ReportWindowTriggersAsync(
+        IReadOnlyList<string> activeWindowExes,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(activeWindowExes);
+        return SendAsync(
+            new IpcRequest
+            {
+                Command = IpcCommand.ReportWindowTriggers,
+                ActiveWindowExes = activeWindowExes
+            },
+            readTimeoutOverride: null,
+            cancellationToken);
+    }
+
     public async Task<IpcClientResult> SendAsync(
         IpcRequest request,
         TimeSpan? readTimeoutOverride = null,

@@ -26,7 +26,8 @@ public enum IpcCommand
     SetProfileEnabled = 2,
     WakeProfile = 3,
     SleepProfile = 4,
-    RestoreAll = 5
+    RestoreAll = 5,
+    ReportWindowTriggers = 6
 }
 
 [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
@@ -35,6 +36,7 @@ public sealed record IpcRequest
     public IpcCommand Command { get; init; }
     public string? ProfileId { get; init; }
     public bool? Enabled { get; init; }
+    public IReadOnlyList<string>? ActiveWindowExes { get; init; }
 }
 
 public sealed record IpcResponse
@@ -47,10 +49,17 @@ public sealed record IpcResponse
 
 public sealed record ServiceStatusSnapshot
 {
+    private readonly IReadOnlyList<string> _windowTriggerExes = [];
+
     public bool DryRun { get; init; }
     public DateTimeOffset ServerTimestampUtc { get; init; }
     public ulong TotalRamSavedBytes { get; init; }
     public IReadOnlyList<ProfileStatusDto> Profiles { get; init; } = [];
+    public IReadOnlyList<string> WindowTriggerExes
+    {
+        get => _windowTriggerExes;
+        init => _windowTriggerExes = value ?? [];
+    }
 }
 
 public sealed record ProfileStatusDto
@@ -78,6 +87,8 @@ public sealed record RestoreAllResult
 public static class IpcRequestValidator
 {
     private const int MaxProfileIdLength = 128;
+    private const int MaxWindowTriggerExes = 64;
+    private const int MaxExecutableNameLength = 260;
 
     public static bool TryValidate(IpcRequest? request, out string? error)
     {
@@ -97,7 +108,7 @@ public static class IpcRequestValidator
         {
             case IpcCommand.GetStatus:
             case IpcCommand.RestoreAll:
-                if (request.ProfileId is not null || request.Enabled.HasValue)
+                if (request.ProfileId is not null || request.Enabled.HasValue || request.ActiveWindowExes is not null)
                 {
                     error = $"Command '{request.Command}' does not accept profile parameters.";
                     return false;
@@ -119,6 +130,12 @@ public static class IpcRequestValidator
                     return false;
                 }
 
+                if (request.ActiveWindowExes is not null)
+                {
+                    error = "SetProfileEnabled does not accept 'activeWindowExes'.";
+                    return false;
+                }
+
                 error = null;
                 return true;
 
@@ -130,10 +147,41 @@ public static class IpcRequestValidator
                     return false;
                 }
 
-                if (request.Enabled.HasValue)
+                if (request.Enabled.HasValue || request.ActiveWindowExes is not null)
                 {
-                    error = $"Command '{request.Command}' does not accept 'enabled'.";
+                    error = $"Command '{request.Command}' does not accept 'enabled' or 'activeWindowExes'.";
                     return false;
+                }
+
+                error = null;
+                return true;
+
+            case IpcCommand.ReportWindowTriggers:
+                if (request.ProfileId is not null || request.Enabled.HasValue)
+                {
+                    error = "ReportWindowTriggers does not accept profileId or enabled.";
+                    return false;
+                }
+
+                if (request.ActiveWindowExes is null)
+                {
+                    error = "ReportWindowTriggers requires 'activeWindowExes'.";
+                    return false;
+                }
+
+                if (request.ActiveWindowExes.Count > MaxWindowTriggerExes)
+                {
+                    error = $"ReportWindowTriggers accepts at most {MaxWindowTriggerExes} executable names.";
+                    return false;
+                }
+
+                foreach (string exe in request.ActiveWindowExes)
+                {
+                    if (!IsValidExecutableName(exe))
+                    {
+                        error = "Invalid executable name in 'activeWindowExes'.";
+                        return false;
+                    }
                 }
 
                 error = null;
@@ -143,6 +191,29 @@ public static class IpcRequestValidator
                 error = "Unsupported IPC command.";
                 return false;
         }
+    }
+
+    public static bool IsValidExecutableName(string? executableName)
+    {
+        if (string.IsNullOrWhiteSpace(executableName) || executableName.Length > MaxExecutableNameLength)
+        {
+            return false;
+        }
+
+        if (executableName.Contains("..", StringComparison.Ordinal))
+        {
+            return false;
+        }
+
+        foreach (char c in executableName)
+        {
+            if (c is '\\' or '/' or '\0' || char.IsControl(c))
+            {
+                return false;
+            }
+        }
+
+        return true;
     }
 
     public static bool IsValidProfileId(string? profileId)

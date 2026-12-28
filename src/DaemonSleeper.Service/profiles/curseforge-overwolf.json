@@ -3,7 +3,7 @@
   "displayName": "CurseForge / Overwolf",
   "defaultEnabled": false,
   "cooldownSeconds": 15,
-  "uiWarning": "Targets CurseForge sessions and stops lingering Overwolf helpers after CurseForge closes; leave OFF if you use standalone Overwolf Appstore, Outplayed, or overlays.",
+  "uiWarning": "Keeps Overwolf active while any Overwolf or CurseForge window is open, then sleeps 15s after closing to tray. Leave OFF only if you rely on headless Outplayed auto-clipping or in-game overlays without a visible window.",
   "detectServices": [
     "OverwolfUpdater"
   ],
@@ -13,6 +13,10 @@
   ],
   "triggerProcesses": [
     "CurseForge.exe"
+  ],
+  "windowTriggerProcesses": [
+    "Overwolf.exe",
+    "OverwolfBrowser.exe"
   ],
   "managedServices": [
     {
@@ -31,6 +35,10 @@
     },
     {
       "executableName": "OverwolfHelper.exe",
+      "requireIoIdle": false
+    },
+    {
+      "executableName": "OverwolfHelper64.exe",
       "requireIoIdle": false
     },
     {

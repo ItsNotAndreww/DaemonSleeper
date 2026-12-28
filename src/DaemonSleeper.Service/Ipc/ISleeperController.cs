@@ -9,4 +9,5 @@ public interface ISleeperController
     Task<IpcResponse> ManualWakeAsync(string profileId, CancellationToken cancellationToken);
     Task<IpcResponse> ManualSleepAsync(string profileId, CancellationToken cancellationToken);
     Task<IpcResponse> RestoreAllInPlaceAsync(CancellationToken cancellationToken);
+    IpcResponse ReportWindowTriggers(IReadOnlyList<string> activeWindowExes);
 }

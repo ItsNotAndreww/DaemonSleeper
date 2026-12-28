@@ -330,6 +330,7 @@ public sealed class IpcPipeServer : BackgroundService
                 IpcCommand.RestoreAll => await _controller
                     .RestoreAllInPlaceAsync(stoppingToken)
                     .ConfigureAwait(false),
+                IpcCommand.ReportWindowTriggers => _controller.ReportWindowTriggers(request.ActiveWindowExes!),
                 _ => new IpcResponse { Ok = false, Error = "Unsupported IPC command." }
             };
         }
