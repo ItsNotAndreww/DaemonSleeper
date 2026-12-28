@@ -140,7 +140,8 @@ public static class SleepExecutor
                 }
 
                 logInfo?.Invoke(
-                    $"Sleep profile '{profile.Id}': StopService('{svc.Name}') -> {stopRes.Status} (Win32={stopRes.Win32Error}, PrivateWS={preStopServicePrivateWs / (1024.0 * 1024.0):F1} MB).");
+                    FormattableString.Invariant(
+                        $"Sleep profile '{profile.Id}': StopService('{svc.Name}') -> {stopRes.Status} (Win32={stopRes.Win32Error}, PrivateWS={preStopServicePrivateWs / (1024.0 * 1024.0):F1} MB)."));
 
                 if (stopRes.Status is not (ServiceOperationStatus.Success or ServiceOperationStatus.AlreadyInDesiredState) &&
                     cfg.ProcessId == 0)
@@ -224,7 +225,8 @@ public static class SleepExecutor
                 }
 
                 logInfo?.Invoke(
-                    $"Sleep profile '{profile.Id}': TerminateProcess('{exeName}', PID {pid}) -> {(outcome.Terminated ? "Terminated" : "SkippedOrAlreadyExited")} ({outcome.FreedBytes / (1024.0 * 1024.0):F1} MB).");
+                    FormattableString.Invariant(
+                        $"Sleep profile '{profile.Id}': TerminateProcess('{exeName}', PID {pid}) -> {(outcome.Terminated ? "Terminated" : "SkippedOrAlreadyExited")} (PrivateWS={outcome.FreedBytes / (1024.0 * 1024.0):F1} MB)."));
             }
         }
 

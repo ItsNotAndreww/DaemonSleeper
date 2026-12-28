@@ -8,7 +8,8 @@
     "EABackgroundService"
   ],
   "detectPaths": [
-    "%ProgramFiles%\\Electronic Arts\\EA Desktop"
+    "%ProgramFiles%\\Electronic Arts\\EA Desktop",
+    "%ProgramData%\\EA Desktop"
   ],
   "triggerProcesses": [
     "EADesktop.exe",

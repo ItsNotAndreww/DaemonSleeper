@@ -9,7 +9,8 @@
   ],
   "detectPaths": [
     "%ProgramFiles(x86)%\\Overwolf",
-    "%LocalAppData%\\Programs\\CurseForge Windows"
+    "%LocalAppData%\\Programs\\CurseForge Windows",
+    "%ProgramData%\\Overwolf"
   ],
   "triggerProcesses": [
     "CurseForge.exe"

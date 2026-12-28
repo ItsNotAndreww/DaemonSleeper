@@ -19,7 +19,6 @@ public sealed class Phase3EngineAndProfilesTests : IDisposable
     private static readonly string[] ExpectedProfileFiles =
     [
         "adobe-cc.json",
-        "autodesk-suite.json",
         "battle-net.json",
         "curseforge-overwolf.json",
         "ea-app.json",
@@ -47,7 +46,7 @@ public sealed class Phase3EngineAndProfilesTests : IDisposable
     }
 
     [Fact]
-    public void BundledProfiles_All9DeserializeCleanly_AreDisjoint_HaveNoDeniedEntries_AndHaveWarnings()
+    public void BundledProfiles_All8DeserializeCleanly_AreDisjoint_HaveNoDeniedEntries_AndHaveWarnings()
     {
         Assert.True(Directory.Exists(ProfilesDirectory), $"Profiles directory missing: {ProfilesDirectory}");
 
@@ -113,7 +112,7 @@ public sealed class Phase3EngineAndProfilesTests : IDisposable
             Assert.Empty(validation.BlockedDeniedProcesses);
         }
 
-        Assert.Equal(9, seenIds.Count);
+        Assert.Equal(8, seenIds.Count);
     }
 
     [Fact]
@@ -195,19 +194,16 @@ public sealed class Phase3EngineAndProfilesTests : IDisposable
             curseforge.ManagedProcesses.Select(p => p.ExecutableName).ToArray());
         Assert.All(curseforge.ManagedProcesses, p => Assert.False(p.RequireIoIdle));
 
-        // Battle.net: Agent.exe pathContains "\Battle.net\Agent\"
+        // Battle.net: Agent.exe (IoGuard) and AgentHelper.exe (no IoGuard) both pathContains "\Battle.net\Agent\"
         SuiteProfile bnet = Load("battle-net.json");
         Assert.True(bnet.DefaultEnabled);
-        Assert.Equal("Agent.exe", bnet.ManagedProcesses[0].ExecutableName);
+        Assert.Equal(
+            ["Agent.exe", "AgentHelper.exe", "Battle.net Helper.exe"],
+            bnet.ManagedProcesses.Select(p => p.ExecutableName).ToArray());
         Assert.True(bnet.ManagedProcesses[0].RequireIoIdle);
         Assert.Equal(@"\Battle.net\Agent\", bnet.ManagedProcesses[0].PathContains);
-
-        // Autodesk: streamer.exe pathContains "\Autodesk\"
-        SuiteProfile autodesk = Load("autodesk-suite.json");
-        Assert.True(autodesk.DefaultEnabled);
-        Assert.Equal("streamer.exe", autodesk.ManagedProcesses[^1].ExecutableName);
-        Assert.True(autodesk.ManagedProcesses[^1].RequireIoIdle);
-        Assert.Equal(@"\Autodesk\", autodesk.ManagedProcesses[^1].PathContains);
+        Assert.False(bnet.ManagedProcesses[1].RequireIoIdle);
+        Assert.Equal(@"\Battle.net\Agent\", bnet.ManagedProcesses[1].PathContains);
 
         // Rockstar: triggers Launcher.exe and LauncherPatcher.exe both pathContains "\Rockstar Games\Launcher\"
         SuiteProfile rockstar = Load("rockstar-launcher.json");
@@ -245,7 +241,7 @@ public sealed class Phase3EngineAndProfilesTests : IDisposable
         Assert.Contains("Outplayed", curseforge.UiWarning!, StringComparison.OrdinalIgnoreCase);
         Assert.Contains("overlays", curseforge.UiWarning!, StringComparison.OrdinalIgnoreCase);
 
-        // Hard invariant: ONLY curseforge-overwolf opts into windowTriggerProcesses; all other 8 profiles remain pure process triggers.
+        // Hard invariant: ONLY curseforge-overwolf opts into windowTriggerProcesses; all other 7 profiles remain pure process triggers.
         foreach (string fileName in ExpectedProfileFiles)
         {
             SuiteProfile p = Load(fileName);
@@ -259,7 +255,7 @@ public sealed class Phase3EngineAndProfilesTests : IDisposable
             }
         }
 
-        // Regression: all 12 required companion services across the 9 profiles have startOnWake == true
+        // Regression: all 9 required companion services across the 8 profiles have startOnWake == true (GalaxyCommunication stays false: Win32=1053 on SCM start)
         var expectedStartOnWake = new (string File, string Service)[]
         {
             ("ea-app.json", "EABackgroundService"),
@@ -268,12 +264,9 @@ public sealed class Phase3EngineAndProfilesTests : IDisposable
             ("curseforge-overwolf.json", "OverwolfUpdater"),
             ("epic-games.json", "EpicOnlineServices"),
             ("gog-galaxy.json", "GalaxyClientService"),
-            ("gog-galaxy.json", "GalaxyCommunication"),
             ("battle-net.json", "battlenet_helpersvc"),
             ("adobe-cc.json", "AdobeUpdateService"),
-            ("adobe-cc.json", "AdobeARMservice"),
-            ("autodesk-suite.json", "Autodesk Access Service Host"),
-            ("autodesk-suite.json", "Autodesk Content Service")
+            ("adobe-cc.json", "AdobeARMservice")
         };
 
         foreach ((string file, string serviceName) in expectedStartOnWake)
@@ -282,6 +275,12 @@ public sealed class Phase3EngineAndProfilesTests : IDisposable
             ManagedServiceSpec svc = Assert.Single(p.ManagedServices, s => s.Name.Equals(serviceName, StringComparison.OrdinalIgnoreCase));
             Assert.True(svc.StartOnWake, $"Expected StartOnWake=true on '{serviceName}' in '{file}'.");
         }
+
+        SuiteProfile gog = Load("gog-galaxy.json");
+        ManagedServiceSpec galaxyComm = Assert.Single(
+            gog.ManagedServices,
+            s => s.Name.Equals("GalaxyCommunication", StringComparison.OrdinalIgnoreCase));
+        Assert.False(galaxyComm.StartOnWake, "GalaxyCommunication must stay StartOnWake=false (GOG Galaxy starts it on-demand).");
     }
 
     [Fact]
@@ -1894,6 +1893,275 @@ public sealed class Phase3EngineAndProfilesTests : IDisposable
         Assert.Equal(0, Assert.Single(restoreResp.Status.Profiles).ActiveTriggerCount);
     }
 
+    [Fact]
+    public async Task SleeperWorker_StickySessionInstallMemory_NonCDriveProfileStaysInstalledAfterCacheTtlAndAutoSleeps()
+    {
+        string profilesDir = Path.Combine(_tempDir, "profiles_sticky_install");
+        Directory.CreateDirectory(profilesDir);
+
+        File.WriteAllText(
+            Path.Combine(profilesDir, "non-c-launcher.json"),
+            """
+            {
+              "id": "non-c-launcher",
+              "displayName": "Non-C Launcher",
+              "defaultEnabled": true,
+              "cooldownSeconds": 60,
+              "uiWarning": "Test non-C drive launcher.",
+              "detectServices": ["MissingNonCSvc"],
+              "detectPaths": ["Z:\\NonExistent\\DaemonSleeperNonCDriveTest"],
+              "triggerProcesses": ["NonCMain.exe"],
+              "managedServices": [{ "name": "MissingNonCSvc", "startOnWake": true }],
+              "managedProcesses": [{ "executableName": "NonCHelper.exe", "requireIoIdle": false }]
+            }
+            """);
+
+        // Case 1: Trigger observed via live ETW OnProcessStarted, then closes;
+        // after both the 30s install cache TTL and 60s cooldown expire, profile MUST stay installed and execute auto-sleep.
+        var etwEvents = new List<string>();
+        var etwLogger = new CapturingLogger<SleeperWorker>();
+        var etwScm = new FakeServiceControlManager(etwEvents);
+        var etwRunning = new Dictionary<uint, string>();
+
+        using (var etw = new EtwProcessWatcher())
+        using (var lifetime = new FakeHostApplicationLifetime())
+        using (var worker = new SleeperWorker(
+            new SleeperOptions(DryRun: false, ConsoleMode: true, ProfilesDirectory: profilesDir),
+            new BaselineStore(_baselinePath),
+            new SettingsStore(Path.Combine(_tempDir, "settings_sticky_etw.json")),
+            etwScm,
+            new IoGuard(),
+            etw,
+            lifetime,
+            etwLogger,
+            getRunningProcesses: () => new Dictionary<uint, string>(etwRunning),
+            terminateProcess: (pid, exe, _) =>
+            {
+                etwEvents.Add($"KILL:{exe}:{pid}");
+                return new ProcessTerminationOutcome(Terminated: true, FreedBytes: 42UL * 1024 * 1024);
+            }))
+        {
+            worker.LoadProfiles();
+            worker.InitializeProfilesFromSnapshot(etwRunning);
+
+            // Initially not installed because detectPaths and detectServices do not exist.
+            Assert.False(Assert.Single(worker.GetStatusSnapshot().Profiles).IsInstalled);
+
+            // User launches non-C: app -> ETW observes trigger.
+            etwRunning[1001] = "NonCMain.exe";
+            etwRunning[1002] = "NonCHelper.exe";
+            worker.OnProcessStarted(1001, "NonCMain.exe");
+            Assert.True(Assert.Single(worker.GetStatusSnapshot().Profiles).IsInstalled);
+            Assert.Equal("Awake", Assert.Single(worker.GetStatusSnapshot().Profiles).State);
+
+            // User closes app; helper remains running during 60s cooldown (> 30s install cache TTL).
+            etwRunning.Remove(1001);
+            worker.OnProcessStopped(1001, "NonCMain.exe");
+            Assert.Equal("Cooldown", Assert.Single(worker.GetStatusSnapshot().Profiles).State);
+
+            // Advance past both 30s install cache TTL and 60s cooldown.
+            DateTimeOffset afterCooldownAndTtl = DateTimeOffset.UtcNow.AddSeconds(65);
+            worker.TickProfiles(afterCooldownAndTtl, CancellationToken.None);
+            await worker.DrainProfilesAsync(cancelFirst: false, TimeSpan.FromSeconds(5));
+
+            Assert.Contains("KILL:NonCHelper.exe:1002", etwEvents);
+            Assert.DoesNotContain(
+                etwLogger.Entries,
+                e => e.Message.Contains("Skipping auto-sleep for profile", StringComparison.OrdinalIgnoreCase));
+
+            ProfileStatusDto afterSleep = Assert.Single(worker.GetStatusSnapshot().Profiles);
+            Assert.True(afterSleep.IsInstalled);
+            Assert.Equal("Sleeping", afterSleep.State);
+            Assert.Equal(42UL * 1024 * 1024, afterSleep.RamSavedBytes);
+        }
+
+        // Case 2: Trigger already running during startup snapshot (InitializeProfilesFromSnapshot), then closes;
+        // after cache TTL + cooldown expire, profile MUST stay installed and execute auto-sleep.
+        var startupEvents = new List<string>();
+        var startupLogger = new CapturingLogger<SleeperWorker>();
+        var startupScm = new FakeServiceControlManager(startupEvents);
+        var startupRunning = new Dictionary<uint, string>
+        {
+            [2001] = "NonCMain.exe",
+            [2002] = "NonCHelper.exe"
+        };
+
+        using (var etw = new EtwProcessWatcher())
+        using (var lifetime = new FakeHostApplicationLifetime())
+        using (var worker = new SleeperWorker(
+            new SleeperOptions(DryRun: false, ConsoleMode: true, ProfilesDirectory: profilesDir),
+            new BaselineStore(Path.Combine(_tempDir, "baseline_sticky_startup.json")),
+            new SettingsStore(Path.Combine(_tempDir, "settings_sticky_startup.json")),
+            startupScm,
+            new IoGuard(),
+            etw,
+            lifetime,
+            startupLogger,
+            getRunningProcesses: () => new Dictionary<uint, string>(startupRunning),
+            terminateProcess: (pid, exe, _) =>
+            {
+                startupEvents.Add($"KILL:{exe}:{pid}");
+                return new ProcessTerminationOutcome(Terminated: true, FreedBytes: 24UL * 1024 * 1024);
+            }))
+        {
+            worker.LoadProfiles();
+            worker.InitializeProfilesFromSnapshot(startupRunning);
+
+            Assert.True(Assert.Single(worker.GetStatusSnapshot().Profiles).IsInstalled);
+            Assert.Equal("Awake", Assert.Single(worker.GetStatusSnapshot().Profiles).State);
+
+            startupRunning.Remove(2001);
+            worker.OnProcessStopped(2001, "NonCMain.exe");
+
+            DateTimeOffset afterCooldownAndTtl = DateTimeOffset.UtcNow.AddSeconds(65);
+            worker.TickProfiles(afterCooldownAndTtl, CancellationToken.None);
+            await worker.DrainProfilesAsync(cancelFirst: false, TimeSpan.FromSeconds(5));
+
+            Assert.Contains("KILL:NonCHelper.exe:2002", startupEvents);
+            Assert.DoesNotContain(
+                startupLogger.Entries,
+                e => e.Message.Contains("Skipping auto-sleep for profile", StringComparison.OrdinalIgnoreCase));
+            Assert.True(Assert.Single(worker.GetStatusSnapshot().Profiles).IsInstalled);
+        }
+    }
+
+    [Fact]
+    public void BundledProfiles_IncludeProgramDataFallbackDetectPaths_AndDetectorMatchesThemForNonCInstalls()
+    {
+        var expectedProgramDataPaths = new (string FileName, string[] RequiredPaths)[]
+        {
+            ("epic-games.json", [@"%ProgramData%\Epic\EpicGamesLauncher", @"%ProgramData%\Epic\UnrealEngineLauncher"]),
+            ("ea-app.json", [@"%ProgramData%\EA Desktop"]),
+            ("rockstar-launcher.json", [@"%ProgramData%\Rockstar Games\Launcher"]),
+            ("gog-galaxy.json", [@"%ProgramData%\GOG.com\Galaxy"]),
+            ("curseforge-overwolf.json", [@"%ProgramData%\Overwolf"]),
+            ("ubisoft-connect.json", [@"%ProgramData%\Ubisoft"]),
+            ("adobe-cc.json", [@"%ProgramData%\Adobe"]),
+            ("battle-net.json", [@"%ProgramData%\Battle.net\Agent"])
+        };
+
+        var emptyScm = new FakeServiceControlManager([]);
+
+        foreach ((string fileName, string[] requiredPaths) in expectedProgramDataPaths)
+        {
+            byte[] bytes = File.ReadAllBytes(Path.Combine(ProfilesDirectory, fileName));
+            SuiteProfile? profile = DaemonJsonContext.DeserializeUtf8(bytes, DaemonJsonContext.Default.SuiteProfile);
+            Assert.NotNull(profile);
+
+            foreach (string rawPath in requiredPaths)
+            {
+                Assert.Contains(
+                    profile.DetectPaths,
+                    p => p.Equals(rawPath, StringComparison.OrdinalIgnoreCase));
+
+                string expanded = Environment.ExpandEnvironmentVariables(rawPath);
+                Assert.True(
+                    ProfileInstallationDetector.IsInstalled(
+                        profile,
+                        emptyScm,
+                        hasRunningTriggerProcess: false,
+                        pathExists: candidate => candidate.Equals(expanded, StringComparison.OrdinalIgnoreCase),
+                        enumerateUserProfileDirectories: () => []),
+                    $"Expected '{fileName}' to detect as installed via '{rawPath}' (expanded '{expanded}').");
+            }
+        }
+    }
+
+    [Fact]
+    public async Task SleeperWorker_SleepDiagnostics_LogsStoppedServicesAndTerminatedProcessesWithPrivateWsInAutoAndManualSleep()
+    {
+        string profilesDir = Path.Combine(_tempDir, "profiles_sleep_diag");
+        Directory.CreateDirectory(profilesDir);
+
+        File.WriteAllText(
+            Path.Combine(profilesDir, "diag-app.json"),
+            """
+            {
+              "id": "diag-app",
+              "displayName": "Diag App",
+              "defaultEnabled": true,
+              "cooldownSeconds": 60,
+              "uiWarning": "Test sleep diagnostic logging.",
+              "detectServices": ["DiagSvc"],
+              "detectPaths": [],
+              "triggerProcesses": ["DiagMain.exe"],
+              "managedServices": [{ "name": "DiagSvc", "startOnWake": true }],
+              "managedProcesses": [{ "executableName": "AgentHelper.exe", "requireIoIdle": false, "pathContains": "\\Battle.net\\Agent\\" }]
+            }
+            """);
+
+        var events = new List<string>();
+        var logger = new CapturingLogger<SleeperWorker>();
+        var fakeScm = new FakeServiceControlManager(events);
+        fakeScm.Services["DiagSvc"] = new ServiceConfigInfo(
+            ServiceOperationStatus.Success,
+            ServiceStartMode.Manual,
+            DelayedAutostart: false,
+            CurrentState: ServiceControlManager.ServiceRunning);
+
+        var runningProcesses = new Dictionary<uint, string>();
+        var fullPaths = new Dictionary<uint, string?>
+        {
+            [3001] = @"C:\ProgramData\Battle.net\Agent\Agent.8999\AgentHelper.exe",
+            [3002] = @"C:\ProgramData\Battle.net\Agent\Agent.8999\AgentHelper.exe"
+        };
+        ulong freedBytes = (ulong)Math.Round(15.6 * 1024 * 1024);
+
+        using var etw = new EtwProcessWatcher();
+        using var lifetime = new FakeHostApplicationLifetime();
+        using var worker = new SleeperWorker(
+            new SleeperOptions(DryRun: false, ConsoleMode: true, ProfilesDirectory: profilesDir),
+            new BaselineStore(_baselinePath),
+            new SettingsStore(Path.Combine(_tempDir, "settings_diag.json")),
+            fakeScm,
+            new IoGuard(),
+            etw,
+            lifetime,
+            logger,
+            getRunningProcesses: () => new Dictionary<uint, string>(runningProcesses),
+            terminateProcess: (pid, exe, _) =>
+            {
+                events.Add($"KILL:{exe}:{pid}");
+                return new ProcessTerminationOutcome(Terminated: true, FreedBytes: freedBytes);
+            },
+            queryFullImagePath: pid => fullPaths.GetValueOrDefault(pid));
+
+        worker.LoadProfiles();
+        worker.InitializeProfilesFromSnapshot(runningProcesses);
+
+        // 1. Auto-sleep path
+        runningProcesses[3000] = "DiagMain.exe";
+        runningProcesses[3001] = "AgentHelper.exe";
+        worker.OnProcessStarted(3000, "DiagMain.exe");
+        runningProcesses.Remove(3000);
+        worker.OnProcessStopped(3000, "DiagMain.exe");
+
+        int beforeAutoLogs = logger.Entries.Count;
+        worker.TickProfiles(DateTimeOffset.UtcNow.AddSeconds(65), CancellationToken.None);
+        await worker.DrainProfilesAsync(cancelFirst: false, TimeSpan.FromSeconds(5));
+
+        Assert.Contains("STOP:DiagSvc", events);
+        Assert.Contains("KILL:AgentHelper.exe:3001", events);
+        var autoLogs = logger.Entries.Skip(beforeAutoLogs).Where(e => e.Level == Microsoft.Extensions.Logging.LogLevel.Information).ToList();
+        Assert.Contains(autoLogs, e => e.Message.Contains("StopService('DiagSvc')", StringComparison.Ordinal) && e.Message.Contains("PrivateWS=", StringComparison.Ordinal));
+        Assert.Contains(autoLogs, e => e.Message.Contains("TerminateProcess('AgentHelper.exe', PID 3001) -> Terminated (PrivateWS=15.6 MB)", StringComparison.Ordinal));
+
+        // 2. Manual sleep path
+        events.Clear();
+        runningProcesses.Clear();
+        runningProcesses[3002] = "AgentHelper.exe";
+        int beforeManualLogs = logger.Entries.Count;
+
+        IpcResponse manualResp = await worker.ManualSleepAsync("diag-app", CancellationToken.None);
+        Assert.True(manualResp.Ok);
+        Assert.Contains("STOP:DiagSvc", events);
+        Assert.Contains("KILL:AgentHelper.exe:3002", events);
+
+        var manualLogs = logger.Entries.Skip(beforeManualLogs).Where(e => e.Level == Microsoft.Extensions.Logging.LogLevel.Information).ToList();
+        Assert.Contains(manualLogs, e => e.Message.Contains("StopService('DiagSvc')", StringComparison.Ordinal) && e.Message.Contains("PrivateWS=", StringComparison.Ordinal));
+        Assert.Contains(manualLogs, e => e.Message.Contains("TerminateProcess('AgentHelper.exe', PID 3002) -> Terminated (PrivateWS=15.6 MB)", StringComparison.Ordinal));
+    }
+
     private string CreateOverwolfTestProfilesDir(string folderName)
     {
         string profilesDir = Path.Combine(_tempDir, folderName);
@@ -1940,6 +2208,40 @@ public sealed class Phase3EngineAndProfilesTests : IDisposable
                 events.Add($"KILL:{exe}:{pid}");
                 return new ProcessTerminationOutcome(Terminated: true, FreedBytes: 64UL * 1024 * 1024);
             });
+    }
+
+    private sealed class CapturingLogger<T> : Microsoft.Extensions.Logging.ILogger<T>
+    {
+        private readonly Lock _gate = new();
+        private readonly List<(Microsoft.Extensions.Logging.LogLevel Level, string Message)> _entries = [];
+
+        public IReadOnlyList<(Microsoft.Extensions.Logging.LogLevel Level, string Message)> Entries
+        {
+            get
+            {
+                lock (_gate)
+                {
+                    return [.. _entries];
+                }
+            }
+        }
+
+        public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+        public bool IsEnabled(Microsoft.Extensions.Logging.LogLevel logLevel) => true;
+
+        public void Log<TState>(
+            Microsoft.Extensions.Logging.LogLevel logLevel,
+            Microsoft.Extensions.Logging.EventId eventId,
+            TState state,
+            Exception? exception,
+            Func<TState, Exception?, string> formatter)
+        {
+            string message = formatter(state, exception);
+            lock (_gate)
+            {
+                _entries.Add((logLevel, message));
+            }
+        }
     }
 
     private sealed class FakeHostApplicationLifetime : Microsoft.Extensions.Hosting.IHostApplicationLifetime, IDisposable

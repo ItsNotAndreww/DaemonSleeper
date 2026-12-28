@@ -394,6 +394,7 @@ public sealed partial class SleeperWorker : BackgroundService, ISleeperControlle
                     if (!preSnapshot.ContainsKey(proc.Key) &&
                         runtime.MatchesTrigger(proc.Key, proc.Value, _queryFullImagePath))
                     {
+                        runtime.MarkTriggerObservedInSession(postEnableNow);
                         StateTransitionResult tr = runtime.StateMachine.OnTriggerStarted(proc.Key, postEnableNow);
                         if (tr.Action != ProfileAction.None)
                         {
@@ -643,9 +644,14 @@ public sealed partial class SleeperWorker : BackgroundService, ISleeperControlle
 
     private bool GetIsInstalled(ProfileRuntime runtime, DateTimeOffset now)
     {
+        if (runtime.HasObservedTriggerInSession)
+        {
+            return true;
+        }
+
         if (runtime.StateMachine.ActiveTriggerCount > 0)
         {
-            runtime.UpdateInstallCache(isInstalled: true, now);
+            runtime.MarkTriggerObservedInSession(now);
             return true;
         }
 
@@ -654,10 +660,16 @@ public sealed partial class SleeperWorker : BackgroundService, ISleeperControlle
             return cached;
         }
 
+        if (HasRunningTriggerProcess(runtime))
+        {
+            runtime.MarkTriggerObservedInSession(now);
+            return true;
+        }
+
         bool detected = ProfileInstallationDetector.IsInstalled(
             runtime.Profile,
             _scm,
-            hasRunningTriggerProcess: HasRunningTriggerProcess(runtime));
+            hasRunningTriggerProcess: false);
         runtime.UpdateInstallCache(detected, now);
         return detected;
     }
@@ -817,7 +829,7 @@ public sealed partial class SleeperWorker : BackgroundService, ISleeperControlle
         bool isInstalled;
         if (activeTriggerPids.Count > 0)
         {
-            runtime.UpdateInstallCache(isInstalled: true, now);
+            runtime.MarkTriggerObservedInSession(now);
             isInstalled = true;
         }
         else
@@ -895,7 +907,7 @@ public sealed partial class SleeperWorker : BackgroundService, ISleeperControlle
 
             if (runtime.MatchesTrigger(pid, exeName, _queryFullImagePath))
             {
-                runtime.UpdateInstallCache(isInstalled: true, now);
+                runtime.MarkTriggerObservedInSession(now);
                 StateTransitionResult result = runtime.StateMachine.OnTriggerStarted(pid, now);
                 if (result.PreviousState != result.NewState || result.Action != ProfileAction.None)
                 {
@@ -1410,6 +1422,7 @@ public sealed partial class SleeperWorker : BackgroundService, ISleeperControlle
         private long _ioGuardGeneration;
         private int _sleepPassActive;
         private int _enabled;
+        private bool _hasObservedTriggerInSession;
         private bool _hasCachedInstall;
         private bool _cachedIsInstalled;
         private DateTimeOffset _lastInstallCheckUtc;
@@ -1475,6 +1488,17 @@ public sealed partial class SleeperWorker : BackgroundService, ISleeperControlle
         public bool IsSleepPassActive => Volatile.Read(ref _sleepPassActive) > 0;
         public bool IsEnabled => Volatile.Read(ref _enabled) != 0;
 
+        public bool HasObservedTriggerInSession
+        {
+            get
+            {
+                lock (_installGate)
+                {
+                    return _hasObservedTriggerInSession;
+                }
+            }
+        }
+
         public bool MatchesAnyWindowTriggerExe(IReadOnlyList<string> activeWindowExes)
         {
             if (_windowTriggerExes.Count == 0 || activeWindowExes.Count == 0)
@@ -1515,7 +1539,7 @@ public sealed partial class SleeperWorker : BackgroundService, ISleeperControlle
                     }
 
                     _windowTriggerActive = true;
-                    UpdateInstallCache(isInstalled: true, now);
+                    MarkTriggerObservedInSession(now);
                     transition = StateMachine.OnTriggerStarted(WindowTriggerSentinelPid, now);
                     return true;
                 }
@@ -1644,6 +1668,12 @@ public sealed partial class SleeperWorker : BackgroundService, ISleeperControlle
         {
             lock (_installGate)
             {
+                if (_hasObservedTriggerInSession)
+                {
+                    isInstalled = true;
+                    return true;
+                }
+
                 if (_hasCachedInstall && (now - _lastInstallCheckUtc) < ttl)
                 {
                     isInstalled = _cachedIsInstalled;
@@ -1655,12 +1685,23 @@ public sealed partial class SleeperWorker : BackgroundService, ISleeperControlle
             }
         }
 
+        public void MarkTriggerObservedInSession(DateTimeOffset now)
+        {
+            lock (_installGate)
+            {
+                _hasObservedTriggerInSession = true;
+                _hasCachedInstall = true;
+                _cachedIsInstalled = true;
+                _lastInstallCheckUtc = now;
+            }
+        }
+
         public void UpdateInstallCache(bool isInstalled, DateTimeOffset now)
         {
             lock (_installGate)
             {
                 _hasCachedInstall = true;
-                _cachedIsInstalled = isInstalled;
+                _cachedIsInstalled = isInstalled || _hasObservedTriggerInSession;
                 _lastInstallCheckUtc = now;
             }
         }

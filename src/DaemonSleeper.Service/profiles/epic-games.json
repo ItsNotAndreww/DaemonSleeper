@@ -9,7 +9,9 @@
   ],
   "detectPaths": [
     "%ProgramFiles(x86)%\\Epic Games\\Launcher",
-    "%ProgramFiles%\\Epic Games\\Launcher"
+    "%ProgramFiles%\\Epic Games\\Launcher",
+    "%ProgramData%\\Epic\\EpicGamesLauncher",
+    "%ProgramData%\\Epic\\UnrealEngineLauncher"
   ],
   "triggerProcesses": [
     "EpicGamesLauncher.exe"

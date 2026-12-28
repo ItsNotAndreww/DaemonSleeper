@@ -22,7 +22,7 @@
     },
     {
       "name": "GalaxyCommunication",
-      "startOnWake": true
+      "startOnWake": false
     }
   ],
   "managedProcesses": [

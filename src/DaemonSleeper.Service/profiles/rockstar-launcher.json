@@ -8,7 +8,8 @@
     "Rockstar Service"
   ],
   "detectPaths": [
-    "%ProgramFiles%\\Rockstar Games\\Launcher"
+    "%ProgramFiles%\\Rockstar Games\\Launcher",
+    "%ProgramData%\\Rockstar Games\\Launcher"
   ],
   "triggerProcesses": [
     {

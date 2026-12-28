@@ -11,7 +11,8 @@
   "detectPaths": [
     "%ProgramFiles%\\Adobe\\Adobe Creative Cloud",
     "%ProgramFiles(x86)%\\Adobe\\Adobe Creative Cloud",
-    "%ProgramFiles%\\Common Files\\Adobe\\Adobe Desktop Common"
+    "%ProgramFiles%\\Common Files\\Adobe\\Adobe Desktop Common",
+    "%ProgramData%\\Adobe"
   ],
   "triggerProcesses": [
     "Creative Cloud.exe",

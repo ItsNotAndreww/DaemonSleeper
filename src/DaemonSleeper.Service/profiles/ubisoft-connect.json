@@ -9,7 +9,8 @@
   ],
   "detectPaths": [
     "%ProgramFiles(x86)%\\Ubisoft\\Ubisoft Game Launcher",
-    "%ProgramFiles%\\Ubisoft\\Ubisoft Game Launcher"
+    "%ProgramFiles%\\Ubisoft\\Ubisoft Game Launcher",
+    "%ProgramData%\\Ubisoft"
   ],
   "triggerProcesses": [
     "UbisoftConnect.exe",

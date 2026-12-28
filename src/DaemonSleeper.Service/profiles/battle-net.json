@@ -28,6 +28,11 @@
       "pathContains": "\\Battle.net\\Agent\\"
     },
     {
+      "executableName": "AgentHelper.exe",
+      "requireIoIdle": false,
+      "pathContains": "\\Battle.net\\Agent\\"
+    },
+    {
       "executableName": "Battle.net Helper.exe",
       "requireIoIdle": false
     }

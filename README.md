@@ -6,7 +6,7 @@ DaemonSleeper is a lightweight Windows utility that puts idle background service
 
 ## Footprint & Architecture
 
-DaemonSleeper splits its background work from the desktop window so idle RAM stays tiny all day. Measured on Windows 11 x64 with all 9 profiles loaded:
+DaemonSleeper splits its background work from the desktop window so idle RAM stays tiny all day. Measured on Windows 10 x64 with all 8 profiles loaded:
 
 | Binary | Packaging | Size | Idle Working Set | Idle Private Memory | Role |
 | --- | --- | --- | --- | --- | --- |
@@ -16,13 +16,12 @@ DaemonSleeper splits its background work from the desktop window so idle RAM sta
 
 ## Supported Profiles (v1.0)
 
-DaemonSleeper ships with 9 audited JSON profiles in `profiles/` (located at `src/DaemonSleeper.Service/profiles/` in this repository). Uninstalled apps stay hidden in the status window and are skipped by auto-sleep so they never terminate processes or inflate saved RAM totals.
+DaemonSleeper ships with 8 audited JSON profiles in `profiles/` (located at `src/DaemonSleeper.Service/profiles/` in this repository). Uninstalled apps stay hidden in the status window and are skipped by auto-sleep so they never terminate processes or inflate saved RAM totals.
 
 | Profile | Default | Triggers | Managed Services & Helpers | Notes |
 | --- | --- | --- | --- | --- |
 | **Adobe Creative Cloud** (`adobe-cc`) | ON | `Creative Cloud.exe`, `Photoshop.exe`, `Illustrator.exe`, `Adobe Premiere Pro.exe`, `AfterFX.exe`, `InDesign.exe`, `Lightroom.exe`, `LightroomCC.exe`, `Acrobat.exe`, `AcroRd32.exe`, `Adobe Media Encoder.exe`, `Adobe Audition.exe`, `Bridge.exe` | `AdobeUpdateService`, `AdobeARMservice`, plus 15 helpers (`CoreSync.exe`, `CCLibrary.exe`, path-filtered `node.exe`, etc.) | Pauses cloud sync and font updates until reopened. Genuine Service (`AGSService`/`AGMService`) is never touched. |
-| **Autodesk Suite** (`autodesk-suite`) | ON | `acad.exe`, `Fusion360.exe`, `FusionLauncher.exe` | `Autodesk Access Service Host`, `Autodesk Content Service`, plus 6 helpers (including path-filtered `streamer.exe`) | Stops updater, WebView2 UI hosts, and analytics after CAD closes. `AdskLicensingService` and SSO are never touched. |
-| **Battle.net** (`battle-net`) | ON | `Battle.net.exe`, `Battle.net Launcher.exe` | `battlenet_helpersvc`, path-filtered `Agent.exe`, `Battle.net Helper.exe` | Stops Battle.net Update Agent after patching finishes. Call of Duty RICOCHET anti-cheat is never touched. |
+| **Battle.net** (`battle-net`) | ON | `Battle.net.exe`, `Battle.net Launcher.exe` | `battlenet_helpersvc`, path-filtered `Agent.exe` and `AgentHelper.exe`, `Battle.net Helper.exe` | Stops Battle.net Update Agent after patching finishes. Call of Duty RICOCHET anti-cheat is never touched. |
 | **CurseForge / Overwolf** (`curseforge-overwolf`) | **OFF** | `CurseForge.exe` (plus visible `Overwolf.exe` / `OverwolfBrowser.exe` windows) | `OverwolfUpdater`, `Overwolf.exe`, `OverwolfBrowser.exe`, `OverwolfHelper.exe`, `OverwolfHelper64.exe`, `OverwolfLauncher.exe` | Default OFF. Stays active while any Overwolf or CurseForge window is open and sleeps 15s after closing to tray; leave OFF only if you rely on headless Outplayed auto-clipping or in-game overlays. |
 | **EA App** (`ea-app`) | ON | `EADesktop.exe`, `EALauncher.exe`, `EAUpdater.exe`, `Link2EA.exe` | `EABackgroundService`, `EALocalHostSvc.exe`, `EAConnect_microsoft.exe` | Stops `EABackgroundService` after cloud saves settle. EA Javelin anti-cheat is never touched. |
 | **Epic Games Launcher** (`epic-games`) | ON | `EpicGamesLauncher.exe` | `EpicOnlineServices`, `EpicWebHelper.exe` | Keeps `EpicOnlineServices` set to `Manual` so cross-play titles can still launch it on demand. |
@@ -38,7 +37,7 @@ DaemonSleeper runs strictly in user mode with zero kernel drivers and zero perma
 
 - **49-entry `ImmutableDenyList`:** A hardcoded `FrozenSet` blocks kernel anti-cheats (Vanguard, EAC, BattlEye, FACEIT, EA AntiCheat, PunkBuster, RICOCHET, HoYoKProtect, GameGuard, XIGNCODE), DRM/licensing services (`AGSService`, `AGMService`, `AdobeGCClient`, `AdskLicensingService`, `AdskNLM`), display/audio/gaming OS services (`NVDisplay.ContainerLocalSystem`, `AMD External Events Utility`, `ClickToRunSvc`, `GamingServices`, `SteelSeriesSonar`, `WavelinkSEService`), and critical Windows OS/Defender processes.
 - **SCM `Manual` only (never `Disabled`):** Before switching a service to `Manual`, the service records its original startup mode in `%ProgramData%\DaemonSleeper\baseline.json`. Services already set to `Disabled` in SCM or `baseline.json` are skipped untouched, and active service-host PIDs are never terminated.
-- **`pathContains` path verification:** Generic executable names (`node.exe`, `Agent.exe`, `streamer.exe`, `Launcher.exe`) require a full-path substring match via `QueryFullProcessImageNameW`. If the path can't be read, the process is skipped safely.
+- **`pathContains` path verification:** Generic executable names (`node.exe`, `Agent.exe`, `AgentHelper.exe`, `Launcher.exe`) require a full-path substring match via `QueryFullProcessImageNameW`. If the path can't be read, the process is skipped safely.
 - **`IoGuard` I/O check:** Processes marked `requireIoIdle: true` must drop below 8 KB/s across 3 consecutive 5-second windows (`GetProcessIoCounters`) before sleeping. A 10-minute deferral cap (`SyncDeferredTimeout`) aborts the sleep pass instead of killing an active sync.
 - **`Loop-Breaker` & Respawn Grace:** When a managed helper spawns while a profile is sleeping, a 15-second grace window lets launching apps start their main trigger and wake services with zero strikes. If 3 grace windows expire without a trigger inside 10 minutes, the profile enters `LoopBroken` and pauses automatic sleeping until restart.
 - **Hardened Named Pipe IPC:** The service listens on `\\.\pipe\DaemonSleeper.Ipc` with `FILE_FLAG_FIRST_PIPE_INSTANCE`, explicitly denies `NetworkSid`, grants `InteractiveSid` read/write only (no `CreateNewInstance`), and enforces a 4 KB request cap. The Medium-IL tray and UI clients connect with `TokenImpersonationLevel.Anonymous`.
@@ -52,14 +51,14 @@ Both release downloads are zero-dependency for Windows 10 and Windows 11 (x64) a
 
 ### Option 1: Windows Installer (Recommended)
 
-1. Download and run `DaemonSleeper-Setup-v1.0.0.exe` (verify against `SHA256SUMS.txt` if desired).
+1. Download `DaemonSleeper-Setup-v1.0.0.exe` from [Releases](../../releases/latest) and run it (verify against `SHA256SUMS.txt` if desired).
 2. Follow the setup wizard. It installs the `DaemonSleeper` Windows service (`delayed-auto` with bounded crash recovery), registers `DaemonSleeper.Tray.exe` under `HKLM\...\Run`, adds a Start Menu shortcut, and launches the tray host de-elevated.
 
 Re-running the installer cleanly stops running processes and performs an in-place upgrade. To uninstall and automatically restore all managed services back to their original startup modes, use **Windows Settings -> Apps -> Installed apps -> DaemonSleeper**.
 
 ### Option 2: Portable ZIP (PowerShell)
 
-1. Download and extract `DaemonSleeper-v1.0.0-win-x64.zip` (verify against `SHA256SUMS.txt` if desired).
+1. Download `DaemonSleeper-v1.0.0-win-x64.zip` from [Releases](../../releases/latest) and extract it (verify against `SHA256SUMS.txt` if desired).
 2. Open PowerShell as Administrator in the extracted folder and run:
 
 ```powershell
