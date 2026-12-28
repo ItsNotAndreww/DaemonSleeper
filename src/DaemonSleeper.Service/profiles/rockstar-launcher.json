@@ -1,0 +1,35 @@
+{
+  "id": "rockstar-launcher",
+  "displayName": "Rockstar Games Launcher",
+  "defaultEnabled": true,
+  "cooldownSeconds": 60,
+  "uiWarning": "Stops Rockstar Service and SocialClubHelper after Rockstar Launcher exits; BattlEye and Windows WebView2 are never touched.",
+  "detectServices": [
+    "Rockstar Service"
+  ],
+  "detectPaths": [
+    "%ProgramFiles%\\Rockstar Games\\Launcher"
+  ],
+  "triggerProcesses": [
+    {
+      "executableName": "Launcher.exe",
+      "pathContains": "\\Rockstar Games\\Launcher\\"
+    }
+  ],
+  "managedServices": [
+    {
+      "name": "Rockstar Service",
+      "startOnWake": true
+    }
+  ],
+  "managedProcesses": [
+    {
+      "executableName": "SocialClubHelper.exe",
+      "requireIoIdle": true
+    },
+    {
+      "executableName": "LauncherPatcher.exe",
+      "requireIoIdle": true
+    }
+  ]
+}

@@ -68,7 +68,10 @@ public sealed class IpcPipeTests : IDisposable
                     {
                         Id = "adobe-cc",
                         DisplayName = "Adobe Creative Cloud",
+                        DefaultEnabled = true,
                         Enabled = true,
+                        IsInstalled = true,
+                        UiWarning = "Pauses Adobe background sync until reopened.",
                         State = "Sleeping",
                         ActiveTriggerCount = 0,
                         CooldownRemainingSeconds = 0,
@@ -98,6 +101,9 @@ public sealed class IpcPipeTests : IDisposable
         Assert.Single(decodedResponse.Status.Profiles);
         Assert.Equal(128UL * 1024 * 1024, decodedResponse.Status.TotalSessionFreedBytes);
         Assert.Equal("adobe-cc", decodedResponse.Status.Profiles[0].Id);
+        Assert.True(decodedResponse.Status.Profiles[0].DefaultEnabled);
+        Assert.True(decodedResponse.Status.Profiles[0].IsInstalled);
+        Assert.Equal("Pauses Adobe background sync until reopened.", decodedResponse.Status.Profiles[0].UiWarning);
         Assert.Equal(2, decodedResponse.RestoreResult?.RestoredServices);
     }
 

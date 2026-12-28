@@ -17,6 +17,7 @@ public sealed partial class SleeperWorker : BackgroundService, ISleeperControlle
 {
     private const uint ProcessTerminate = 0x0001;
     private const uint ProcessQueryLimitedInformation = 0x1000;
+    private static readonly TimeSpan InstallDetectionCacheTtl = TimeSpan.FromSeconds(30);
 
     private readonly SleeperOptions _options;
     private readonly BaselineStore _baselineStore;
@@ -161,12 +162,16 @@ public sealed partial class SleeperWorker : BackgroundService, ISleeperControlle
             ulong lastFreed = runtime.LastFreedBytes;
             ulong sessionFreed = runtime.SessionFreedBytes;
             totalSessionFreed += sessionFreed;
+            bool isInstalled = GetIsInstalled(runtime, now);
 
             items.Add(new ProfileStatusDto
             {
                 Id = runtime.Profile.Id,
                 DisplayName = runtime.Profile.DisplayName,
+                DefaultEnabled = runtime.Profile.DefaultEnabled,
                 Enabled = enabled,
+                IsInstalled = isInstalled,
+                UiWarning = runtime.Profile.UiWarning,
                 State = enabled ? smState.ToString() : "Disabled",
                 ActiveTriggerCount = enabled ? runtime.StateMachine.ActiveTriggerCount : 0,
                 CooldownRemainingSeconds = cooldownRemaining,
@@ -239,7 +244,7 @@ public sealed partial class SleeperWorker : BackgroundService, ISleeperControlle
 
                 foreach (KeyValuePair<uint, string> proc in preSnapshot)
                 {
-                    if (runtime.TriggerExeNames.Contains(proc.Value) && !postSnapshot.ContainsKey(proc.Key))
+                    if (runtime.HasTriggerExeName(proc.Value) && !postSnapshot.ContainsKey(proc.Key))
                     {
                         runtime.StateMachine.OnTriggerStopped(proc.Key, postEnableNow);
                     }
@@ -247,7 +252,8 @@ public sealed partial class SleeperWorker : BackgroundService, ISleeperControlle
 
                 foreach (KeyValuePair<uint, string> proc in postSnapshot)
                 {
-                    if (runtime.TriggerExeNames.Contains(proc.Value) && !preSnapshot.ContainsKey(proc.Key))
+                    if (!preSnapshot.ContainsKey(proc.Key) &&
+                        runtime.MatchesTrigger(proc.Key, proc.Value, TryQueryFullImagePath))
                     {
                         StateTransitionResult tr = runtime.StateMachine.OnTriggerStarted(proc.Key, postEnableNow);
                         if (tr.Action != ProfileAction.None)
@@ -338,7 +344,7 @@ public sealed partial class SleeperWorker : BackgroundService, ISleeperControlle
 
             runtime.CancelAll();
 
-            if (runtime.IoGuardedExeNames.Count > 0)
+            if (runtime.HasIoGuardedProcesses)
             {
                 if (!runtime.StateMachine.TryForceSyncDeferred())
                 {
@@ -474,9 +480,9 @@ public sealed partial class SleeperWorker : BackgroundService, ISleeperControlle
     private bool HasRunningTriggerProcess(ProfileRuntime runtime)
     {
         IReadOnlyDictionary<uint, string> snapshot = _etwWatcher.GetTrackedProcessesSnapshot();
-        foreach (string exeName in snapshot.Values)
+        foreach (KeyValuePair<uint, string> proc in snapshot)
         {
-            if (runtime.TriggerExeNames.Contains(exeName))
+            if (runtime.MatchesTrigger(proc.Key, proc.Value, TryQueryFullImagePath))
             {
                 return true;
             }
@@ -484,6 +490,45 @@ public sealed partial class SleeperWorker : BackgroundService, ISleeperControlle
 
         return false;
     }
+
+    private bool GetIsInstalled(ProfileRuntime runtime, DateTimeOffset now)
+    {
+        if (runtime.StateMachine.ActiveTriggerCount > 0)
+        {
+            runtime.UpdateInstallCache(isInstalled: true, now);
+            return true;
+        }
+
+        if (runtime.TryGetCachedIsInstalled(now, InstallDetectionCacheTtl, out bool cached))
+        {
+            return cached;
+        }
+
+        bool detected = ProfileInstallationDetector.IsInstalled(
+            runtime.Profile,
+            _scm,
+            hasRunningTriggerProcess: HasRunningTriggerProcess(runtime));
+        runtime.UpdateInstallCache(detected, now);
+        return detected;
+    }
+
+    private IReadOnlyList<(uint Pid, string ExeName)> GetMatchingIoGuardedProcesses(ProfileRuntime runtime)
+    {
+        IReadOnlyDictionary<uint, string> snapshot = _etwWatcher.GetTrackedProcessesSnapshot();
+        List<(uint Pid, string ExeName)> matches = [];
+        foreach (KeyValuePair<uint, string> proc in snapshot)
+        {
+            if (runtime.MatchesIoGuardedProcess(proc.Key, proc.Value, TryQueryFullImagePath))
+            {
+                matches.Add((proc.Key, proc.Value));
+            }
+        }
+
+        return matches;
+    }
+
+    private static string? TryQueryFullImagePath(uint pid) =>
+        ProcessPathHelper.TryGetFullImagePath(pid, out string fullPath) ? fullPath : null;
 
     private DaemonSettings LoadSettingsSafe()
     {
@@ -493,7 +538,7 @@ public sealed partial class SleeperWorker : BackgroundService, ISleeperControlle
         }
         catch (Exception ex)
         {
-            _logger.LogWarning(ex, "Failed to load settings from '{Path}'; falling back to default-enabled profiles.", _settingsStore.FilePath);
+            _logger.LogWarning(ex, "Failed to load settings from '{Path}'; falling back to profile defaults.", _settingsStore.FilePath);
             return new DaemonSettings();
         }
     }
@@ -512,63 +557,58 @@ public sealed partial class SleeperWorker : BackgroundService, ISleeperControlle
 
         DaemonSettings settings = LoadSettingsSafe();
         List<ProfileRuntime> loaded = [];
+        HashSet<string> seenIds = new(StringComparer.OrdinalIgnoreCase);
 
-        foreach (string path in Directory.EnumerateFiles(profilesDir, "*.json"))
+        foreach (string path in Directory.EnumerateFiles(profilesDir, "*.json").OrderBy(p => p, StringComparer.OrdinalIgnoreCase))
         {
             try
             {
                 byte[] bytes = File.ReadAllBytes(path);
                 SuiteProfile? profile = DaemonJsonContext.DeserializeUtf8(bytes, DaemonJsonContext.Default.SuiteProfile);
-                if (profile is null || string.IsNullOrWhiteSpace(profile.Id))
+                ProfileValidationResult validation = ProfileValidator.ValidateAndSanitize(profile);
+                if (!validation.IsValid || validation.SanitizedProfile is null)
                 {
-                    _logger.LogWarning("Skipping invalid profile file '{Path}'.", path);
+                    _logger.LogError(
+                        "Rejected invalid profile file '{Path}': {Error}",
+                        path,
+                        validation.Error ?? "Unknown validation failure.");
                     continue;
                 }
 
-                List<ManagedServiceSpec> safeServices = [];
-                foreach (ManagedServiceSpec svc in profile.ManagedServices)
+                SuiteProfile sanitized = validation.SanitizedProfile;
+                if (!seenIds.Add(sanitized.Id))
                 {
-                    if (ImmutableDenyList.IsDenied(svc.Name))
-                    {
-                        _logger.LogCritical(
-                            "Blocked denied service '{Service}' while loading profile '{Profile}'.",
-                            svc.Name,
-                            profile.Id);
-                        continue;
-                    }
-
-                    safeServices.Add(svc);
+                    _logger.LogWarning("Skipping duplicate profile id '{Id}' in '{Path}'.", sanitized.Id, path);
+                    continue;
                 }
 
-                List<ManagedProcessSpec> safeProcesses = [];
-                foreach (ManagedProcessSpec proc in profile.ManagedProcesses)
+                foreach (string deniedService in validation.BlockedDeniedServices)
                 {
-                    if (ImmutableDenyList.IsDenied(proc.ExecutableName))
-                    {
-                        _logger.LogCritical(
-                            "Blocked denied process '{Process}' while loading profile '{Profile}'.",
-                            proc.ExecutableName,
-                            profile.Id);
-                        continue;
-                    }
-
-                    safeProcesses.Add(proc);
+                    _logger.LogCritical(
+                        "Blocked denied service '{Service}' while loading profile '{Profile}'.",
+                        deniedService,
+                        sanitized.Id);
                 }
 
-                SuiteProfile sanitized = profile with
+                foreach (string deniedProcess in validation.BlockedDeniedProcesses)
                 {
-                    ManagedServices = safeServices,
-                    ManagedProcesses = safeProcesses
-                };
+                    _logger.LogCritical(
+                        "Blocked denied process '{Process}' while loading profile '{Profile}'.",
+                        deniedProcess,
+                        sanitized.Id);
+                }
 
-                bool initialEnabled = !settings.ProfileEnabledOverrides.TryGetValue(sanitized.Id, out bool enabledOverride) || enabledOverride;
+                bool initialEnabled = settings.ProfileEnabledOverrides.TryGetValue(sanitized.Id, out bool enabledOverride)
+                    ? enabledOverride
+                    : sanitized.DefaultEnabled;
                 loaded.Add(new ProfileRuntime(sanitized, initialEnabled));
                 _logger.LogInformation(
-                    "Loaded profile '{Id}' ({DisplayName}): Enabled={Enabled}, {Triggers} triggers, {Services} services, {Processes} processes, cooldown {Cooldown}s.",
+                    "Loaded profile '{Id}' ({DisplayName}): Enabled={Enabled} (Default={DefaultEnabled}), {Triggers} triggers, {Services} services, {Processes} processes, cooldown {Cooldown}s.",
                     sanitized.Id,
                     sanitized.DisplayName,
                     initialEnabled,
-                    sanitized.TriggerExecutables.Count,
+                    sanitized.DefaultEnabled,
+                    sanitized.TriggerProcesses.Count,
                     sanitized.ManagedServices.Count,
                     sanitized.ManagedProcesses.Count,
                     sanitized.CooldownSeconds);
@@ -579,6 +619,7 @@ public sealed partial class SleeperWorker : BackgroundService, ISleeperControlle
             }
         }
 
+        loaded.Sort((a, b) => string.Compare(a.Profile.DisplayName, b.Profile.DisplayName, StringComparison.OrdinalIgnoreCase));
         _profiles = [.. loaded];
     }
 
@@ -590,7 +631,10 @@ public sealed partial class SleeperWorker : BackgroundService, ISleeperControlle
         {
             if (!runtime.IsEnabled)
             {
-                _logger.LogInformation("Profile '{Id}' initialized in Disabled state (persisted override).", runtime.Profile.Id);
+                _logger.LogInformation(
+                    "Profile '{Id}' initialized in Disabled state ({Reason}).",
+                    runtime.Profile.Id,
+                    runtime.Profile.DefaultEnabled ? "persisted override" : "default disabled or persisted override");
                 continue;
             }
 
@@ -608,11 +652,11 @@ public sealed partial class SleeperWorker : BackgroundService, ISleeperControlle
 
         foreach (KeyValuePair<uint, string> proc in snapshot)
         {
-            if (runtime.TriggerExeNames.Contains(proc.Value))
+            if (runtime.MatchesTrigger(proc.Key, proc.Value, TryQueryFullImagePath))
             {
                 activeTriggerPids.Add(proc.Key);
             }
-            else if (runtime.ManagedProcessExeNames.Contains(proc.Value))
+            else if (runtime.MatchesManagedProcess(proc.Key, proc.Value, TryQueryFullImagePath))
             {
                 anyManagedProcessRunning = true;
             }
@@ -664,14 +708,7 @@ public sealed partial class SleeperWorker : BackgroundService, ISleeperControlle
 
     private void OnProcessStarted(uint pid, string exeName)
     {
-        if (_options.DryRun)
-        {
-            _logger.LogInformation("ETW Start: PID={Pid} Image={ExeName}", pid, exeName);
-        }
-        else
-        {
-            _logger.LogDebug("ETW Start: PID={Pid} Image={ExeName}", pid, exeName);
-        }
+        _logger.LogTrace("ETW Start: PID={Pid} Image={ExeName}", pid, exeName);
 
         DateTimeOffset now = DateTimeOffset.UtcNow;
         foreach (ProfileRuntime runtime in _profiles)
@@ -681,8 +718,9 @@ public sealed partial class SleeperWorker : BackgroundService, ISleeperControlle
                 continue;
             }
 
-            if (runtime.TriggerExeNames.Contains(exeName))
+            if (runtime.MatchesTrigger(pid, exeName, TryQueryFullImagePath))
             {
+                runtime.UpdateInstallCache(isInstalled: true, now);
                 StateTransitionResult result = runtime.StateMachine.OnTriggerStarted(pid, now);
                 if (result.PreviousState != result.NewState || result.Action != ProfileAction.None)
                 {
@@ -697,7 +735,7 @@ public sealed partial class SleeperWorker : BackgroundService, ISleeperControlle
                     HandleAction(runtime, result, _hostLifetime.ApplicationStopping);
                 }
             }
-            else if (runtime.ManagedProcessExeNames.Contains(exeName))
+            else if (runtime.MatchesManagedProcess(pid, exeName, TryQueryFullImagePath))
             {
                 // Suppress respawn counting while an active sleep pass is tearing down services/processes.
                 if (runtime.IsSleepPassActive)
@@ -724,14 +762,7 @@ public sealed partial class SleeperWorker : BackgroundService, ISleeperControlle
 
     private void OnProcessStopped(uint pid, string exeName)
     {
-        if (_options.DryRun)
-        {
-            _logger.LogInformation("ETW Stop: PID={Pid} Image={ExeName}", pid, exeName);
-        }
-        else
-        {
-            _logger.LogDebug("ETW Stop: PID={Pid} Image={ExeName}", pid, exeName);
-        }
+        _logger.LogTrace("ETW Stop: PID={Pid} Image={ExeName}", pid, exeName);
 
         DateTimeOffset now = DateTimeOffset.UtcNow;
         foreach (ProfileRuntime runtime in _profiles)
@@ -741,7 +772,7 @@ public sealed partial class SleeperWorker : BackgroundService, ISleeperControlle
                 continue;
             }
 
-            if (runtime.TriggerExeNames.Contains(exeName))
+            if (runtime.HasTriggerExeName(exeName))
             {
                 StateTransitionResult result = runtime.StateMachine.OnTriggerStopped(pid, now);
                 if (result.PreviousState != result.NewState)
@@ -811,7 +842,7 @@ public sealed partial class SleeperWorker : BackgroundService, ISleeperControlle
                 {
                     _logger.LogInformation("Profile '{Id}' waiting for I/O idle on guarded processes...", runtime.Profile.Id);
                     result = await _ioGuard.WaitUntilIdleAsync(
-                        () => _etwWatcher.GetRunningProcessesMatching(exe => runtime.IoGuardedExeNames.Contains(exe)),
+                        () => GetMatchingIoGuardedProcesses(runtime),
                         ioCts.Token).ConfigureAwait(false);
                 }
                 finally
@@ -884,6 +915,26 @@ public sealed partial class SleeperWorker : BackgroundService, ISleeperControlle
                 runtime.StateMachine.ForceAwake();
             }
 
+            BaselineSnapshot? baselineSnapshot = null;
+            if (_baselineStore.Exists)
+            {
+                if (_options.DryRun)
+                {
+                    try
+                    {
+                        baselineSnapshot = _baselineStore.Load();
+                    }
+                    catch
+                    {
+                        baselineSnapshot = null;
+                    }
+                }
+                else
+                {
+                    baselineSnapshot = _baselineStore.Load();
+                }
+            }
+
             foreach (ManagedServiceSpec svc in runtime.Profile.ManagedServices)
             {
                 if (ct.IsCancellationRequested || !runtime.IsEnabled || runtime.StateMachine.State != ProfileState.Awake)
@@ -893,6 +944,17 @@ public sealed partial class SleeperWorker : BackgroundService, ISleeperControlle
 
                 if (ImmutableDenyList.IsDenied(svc.Name))
                 {
+                    continue;
+                }
+
+                if (baselineSnapshot is not null &&
+                    baselineSnapshot.Services.TryGetValue(svc.Name, out ServiceBaselineEntry? baselineEntry) &&
+                    baselineEntry.OriginalStartType == ServiceStartMode.Disabled)
+                {
+                    _logger.LogInformation(
+                        "Skipping baseline-disabled service '{Service}' on wake for profile '{Id}'.",
+                        svc.Name,
+                        runtime.Profile.Id);
                     continue;
                 }
 
@@ -987,141 +1049,28 @@ public sealed partial class SleeperWorker : BackgroundService, ISleeperControlle
     {
         CancellationToken ct = sleepCts.Token;
         bool gateAcquired = false;
-        ulong passFreedBytes = 0;
-        int terminatedCount = 0;
+        SleepExecutionResult sleepResult = default;
         try
         {
             await runtime.ActionGate.WaitAsync(ct).ConfigureAwait(false);
             gateAcquired = true;
 
-            // 1. Set non-disabled managed services to Manual (after first-write-wins baseline capture) and stop via SCM.
-            foreach (ManagedServiceSpec svc in runtime.Profile.ManagedServices)
-            {
-                if (ct.IsCancellationRequested || !runtime.IsEnabled || runtime.StateMachine.State == ProfileState.Awake)
+            sleepResult = await SleepExecutor.ExecuteAsync(
+                profile: runtime.Profile,
+                dryRun: _options.DryRun,
+                scm: _scm,
+                baselineStore: _baselineStore,
+                getRunningProcesses: _etwWatcher.GetTrackedProcessesSnapshot,
+                queryFullImagePath: TryQueryFullImagePath,
+                terminateProcess: static (pid, exeName, pathContains) =>
                 {
-                    return;
-                }
-
-                if (ImmutableDenyList.IsDenied(svc.Name))
-                {
-                    continue;
-                }
-
-                ServiceConfigInfo cfg = _scm.QueryServiceConfig(svc.Name);
-                if (cfg.Status == ServiceOperationStatus.NotFound)
-                {
-                    continue;
-                }
-
-                if (cfg.Status != ServiceOperationStatus.Success)
-                {
-                    _logger.LogWarning(
-                        "Skipping service '{Service}' on sleep for profile '{Id}': QueryServiceConfig returned {Status} (Win32={Err}).",
-                        svc.Name,
-                        runtime.Profile.Id,
-                        cfg.Status,
-                        cfg.Win32Error);
-                    continue;
-                }
-
-                // Respect user-disabled services cleanly on sleep.
-                if (cfg.StartMode == ServiceStartMode.Disabled)
-                {
-                    _logger.LogInformation(
-                        "Skipping user-disabled service '{Service}' on sleep for profile '{Id}'.",
-                        svc.Name,
-                        runtime.Profile.Id);
-                    continue;
-                }
-
-                if (_options.DryRun)
-                {
-                    _logger.LogInformation(
-                        "[DRY-RUN] Sleep profile '{Id}': would capture baseline ({Mode}, Delayed={Delayed}), set '{Service}' to Manual, and stop service.",
-                        runtime.Profile.Id,
-                        cfg.StartMode,
-                        cfg.DelayedAutostart,
-                        svc.Name);
-                    continue;
-                }
-
-                if (cfg.StartMode != ServiceStartMode.Unknown)
-                {
-                    bool captured = _baselineStore.RecordIfAbsent(svc.Name, cfg.StartMode, cfg.DelayedAutostart);
-                    if (captured)
-                    {
-                        _logger.LogInformation(
-                            "Captured original baseline for '{Service}': {Mode} (Delayed={Delayed}).",
-                            svc.Name,
-                            cfg.StartMode,
-                            cfg.DelayedAutostart);
-                    }
-
-                    if (cfg.StartMode != ServiceStartMode.Manual)
-                    {
-                        ServiceOperationResult setRes = _scm.SetStartMode(svc.Name, ServiceStartMode.Manual);
-                        if (setRes.Status != ServiceOperationStatus.Success)
-                        {
-                            _logger.LogWarning(
-                                "Failed to set '{Service}' to Manual ({Status}, Win32={Err}).",
-                                svc.Name,
-                                setRes.Status,
-                                setRes.Win32Error);
-                        }
-                    }
-
-                    ServiceOperationResult stopRes = await _scm.StopServiceAsync(svc.Name, cancellationToken: ct)
-                        .ConfigureAwait(false);
-                    _logger.LogInformation(
-                        "Sleep profile '{Id}': StopService('{Service}') -> {Status} (Win32={Err}).",
-                        runtime.Profile.Id,
-                        svc.Name,
-                        stopRes.Status,
-                        stopRes.Win32Error);
-                }
-            }
-
-            // 2. Terminate lingering whitelisted managed processes directly (IoGuard already passed).
-            IReadOnlyList<(uint Pid, string ExeName)> lingering = _etwWatcher.GetRunningProcessesMatching(
-                exe => runtime.ManagedProcessExeNames.Contains(exe));
-
-            foreach ((uint pid, string exeName) in lingering)
-            {
-                if (ct.IsCancellationRequested || !runtime.IsEnabled || runtime.StateMachine.State == ProfileState.Awake)
-                {
-                    return;
-                }
-
-                if (ImmutableDenyList.IsDenied(exeName))
-                {
-                    continue;
-                }
-
-                if (_options.DryRun)
-                {
-                    _logger.LogInformation(
-                        "[DRY-RUN] Sleep profile '{Id}': would terminate lingering managed process '{Exe}' (PID {Pid}).",
-                        runtime.Profile.Id,
-                        exeName,
-                        pid);
-                    continue;
-                }
-
-                bool terminated = TryTerminateWhitelistedProcess(pid, exeName, out ulong freedBytes);
-                if (terminated)
-                {
-                    terminatedCount++;
-                    passFreedBytes += freedBytes;
-                }
-
-                _logger.LogInformation(
-                    "Sleep profile '{Id}': TerminateProcess('{Exe}', PID {Pid}) -> {Result} ({FreedMb:F1} MB).",
-                    runtime.Profile.Id,
-                    exeName,
-                    pid,
-                    terminated ? "Terminated" : "SkippedOrAlreadyExited",
-                    freedBytes / (1024.0 * 1024.0));
-            }
+                    bool terminated = TryTerminateWhitelistedProcess(pid, exeName, pathContains, out ulong freedBytes);
+                    return new ProcessTerminationOutcome(terminated, freedBytes);
+                },
+                shouldContinue: () => runtime.IsEnabled && runtime.StateMachine.State != ProfileState.Awake,
+                logInfo: msg => _logger.LogInformation("{Message}", msg),
+                logWarning: msg => _logger.LogWarning("{Message}", msg),
+                cancellationToken: ct).ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
@@ -1133,9 +1082,9 @@ public sealed partial class SleeperWorker : BackgroundService, ISleeperControlle
         }
         finally
         {
-            if (terminatedCount > 0)
+            if (sleepResult.TerminatedCount > 0)
             {
-                runtime.RecordFreedBytes(passFreedBytes);
+                runtime.RecordFreedBytes(sleepResult.FreedBytes);
             }
 
             runtime.EndSleepPass();
@@ -1148,7 +1097,11 @@ public sealed partial class SleeperWorker : BackgroundService, ISleeperControlle
         }
     }
 
-    private static unsafe bool TryTerminateWhitelistedProcess(uint pid, string expectedExeName, out ulong freedPrivateBytes)
+    private static bool TryTerminateWhitelistedProcess(
+        uint pid,
+        string expectedExeName,
+        string? pathContains,
+        out ulong freedPrivateBytes)
     {
         freedPrivateBytes = 0;
         if (ImmutableDenyList.IsDenied(expectedExeName))
@@ -1164,17 +1117,15 @@ public sealed partial class SleeperWorker : BackgroundService, ISleeperControlle
 
         try
         {
-            char* pathBuf = stackalloc char[1024];
-            uint len = 1024;
-            if (!QueryFullProcessImageNameW(hProcess, 0, pathBuf, ref len) || len == 0)
+            if (!ProcessPathHelper.TryGetFullImagePath(hProcess, out string actualPath))
             {
                 return false;
             }
 
-            string actualPath = new(pathBuf, 0, (int)len);
             string actualBasename = Path.GetFileName(actualPath);
             if (!actualBasename.Equals(expectedExeName, StringComparison.OrdinalIgnoreCase) ||
-                ImmutableDenyList.IsDenied(actualBasename))
+                ImmutableDenyList.IsDenied(actualBasename) ||
+                !ProcessMatcher.MatchesPathContains(actualPath, pathContains))
             {
                 return false;
             }
@@ -1202,14 +1153,6 @@ public sealed partial class SleeperWorker : BackgroundService, ISleeperControlle
 
     [LibraryImport("kernel32.dll", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
-    private static unsafe partial bool QueryFullProcessImageNameW(
-        nint hProcess,
-        uint dwFlags,
-        char* lpExeName,
-        ref uint lpdwSize);
-
-    [LibraryImport("kernel32.dll", SetLastError = true)]
-    [return: MarshalAs(UnmanagedType.Bool)]
     private static partial bool TerminateProcess(nint hProcess, uint uExitCode);
 
     [LibraryImport("kernel32.dll", SetLastError = true)]
@@ -1220,7 +1163,11 @@ public sealed partial class SleeperWorker : BackgroundService, ISleeperControlle
     {
         private readonly Lock _ctsGate = new();
         private readonly Lock _tasksGate = new();
+        private readonly Lock _installGate = new();
         private readonly HashSet<Task> _inflightTasks = [];
+        private readonly Dictionary<string, List<TriggerProcessSpec>> _triggersByExe;
+        private readonly Dictionary<string, List<ManagedProcessSpec>> _managedByExe;
+        private readonly Dictionary<string, List<ManagedProcessSpec>> _ioGuardedByExe;
         private CancellationTokenSource? _ioGuardCts;
         private CancellationTokenSource? _sleepCts;
         private CancellationTokenSource? _wakeCts;
@@ -1229,35 +1176,163 @@ public sealed partial class SleeperWorker : BackgroundService, ISleeperControlle
         private int _enabled;
         private long _lastFreedBytes;
         private long _sessionFreedBytes;
+        private bool _hasCachedInstall;
+        private bool _cachedIsInstalled;
+        private DateTimeOffset _lastInstallCheckUtc;
 
         public ProfileRuntime(SuiteProfile profile, bool initialEnabled)
         {
             Profile = profile;
             _enabled = initialEnabled ? 1 : 0;
-            TriggerExeNames = new HashSet<string>(profile.TriggerExecutables, StringComparer.OrdinalIgnoreCase);
-            ManagedProcessExeNames = new HashSet<string>(
-                profile.ManagedProcesses.Select(p => p.ExecutableName),
-                StringComparer.OrdinalIgnoreCase);
-            IoGuardedExeNames = new HashSet<string>(
-                profile.ManagedProcesses.Where(p => p.RequireIoIdle).Select(p => p.ExecutableName),
-                StringComparer.OrdinalIgnoreCase);
+
+            _triggersByExe = new Dictionary<string, List<TriggerProcessSpec>>(StringComparer.OrdinalIgnoreCase);
+            foreach (TriggerProcessSpec trigger in profile.TriggerProcesses)
+            {
+                if (!_triggersByExe.TryGetValue(trigger.ExecutableName, out List<TriggerProcessSpec>? list))
+                {
+                    list = [];
+                    _triggersByExe[trigger.ExecutableName] = list;
+                }
+
+                list.Add(trigger);
+            }
+
+            _managedByExe = new Dictionary<string, List<ManagedProcessSpec>>(StringComparer.OrdinalIgnoreCase);
+            _ioGuardedByExe = new Dictionary<string, List<ManagedProcessSpec>>(StringComparer.OrdinalIgnoreCase);
+            foreach (ManagedProcessSpec proc in profile.ManagedProcesses)
+            {
+                if (!_managedByExe.TryGetValue(proc.ExecutableName, out List<ManagedProcessSpec>? list))
+                {
+                    list = [];
+                    _managedByExe[proc.ExecutableName] = list;
+                }
+
+                list.Add(proc);
+
+                if (proc.RequireIoIdle)
+                {
+                    if (!_ioGuardedByExe.TryGetValue(proc.ExecutableName, out List<ManagedProcessSpec>? ioList))
+                    {
+                        ioList = [];
+                        _ioGuardedByExe[proc.ExecutableName] = ioList;
+                    }
+
+                    ioList.Add(proc);
+                }
+            }
+
+            HasIoGuardedProcesses = _ioGuardedByExe.Count > 0;
             StateMachine = new ProfileStateMachine(
                 profile.Id,
                 TimeSpan.FromSeconds(Math.Max(0, profile.CooldownSeconds)),
-                hasIoGuardedProcesses: IoGuardedExeNames.Count > 0,
+                hasIoGuardedProcesses: HasIoGuardedProcesses,
                 initialState: ProfileState.Sleeping);
         }
 
         public SuiteProfile Profile { get; }
-        public HashSet<string> TriggerExeNames { get; }
-        public HashSet<string> ManagedProcessExeNames { get; }
-        public HashSet<string> IoGuardedExeNames { get; }
+        public bool HasIoGuardedProcesses { get; }
         public ProfileStateMachine StateMachine { get; }
         public SemaphoreSlim ActionGate { get; } = new(1, 1);
         public bool IsSleepPassActive => Volatile.Read(ref _sleepPassActive) > 0;
         public bool IsEnabled => Volatile.Read(ref _enabled) != 0;
         public ulong LastFreedBytes => (ulong)Math.Max(0, Interlocked.Read(ref _lastFreedBytes));
         public ulong SessionFreedBytes => (ulong)Math.Max(0, Interlocked.Read(ref _sessionFreedBytes));
+
+        public bool HasTriggerExeName(string exeName) =>
+            !string.IsNullOrWhiteSpace(exeName) && _triggersByExe.ContainsKey(exeName);
+
+        public bool MatchesTrigger(uint pid, string exeName, Func<uint, string?> queryFullImagePath)
+        {
+            if (string.IsNullOrWhiteSpace(exeName) || !_triggersByExe.TryGetValue(exeName, out List<TriggerProcessSpec>? specs))
+            {
+                return false;
+            }
+
+            string? cachedPath = null;
+            bool pathQueried = false;
+            foreach (TriggerProcessSpec spec in specs)
+            {
+                if (ProcessMatcher.Matches(spec.ExecutableName, spec.PathContains, exeName, () =>
+                {
+                    if (!pathQueried)
+                    {
+                        cachedPath = queryFullImagePath(pid);
+                        pathQueried = true;
+                    }
+
+                    return cachedPath;
+                }))
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        public bool MatchesManagedProcess(uint pid, string exeName, Func<uint, string?> queryFullImagePath) =>
+            MatchesManagedSpecs(_managedByExe, pid, exeName, queryFullImagePath);
+
+        public bool MatchesIoGuardedProcess(uint pid, string exeName, Func<uint, string?> queryFullImagePath) =>
+            MatchesManagedSpecs(_ioGuardedByExe, pid, exeName, queryFullImagePath);
+
+        private static bool MatchesManagedSpecs(
+            Dictionary<string, List<ManagedProcessSpec>> lookup,
+            uint pid,
+            string exeName,
+            Func<uint, string?> queryFullImagePath)
+        {
+            if (string.IsNullOrWhiteSpace(exeName) || !lookup.TryGetValue(exeName, out List<ManagedProcessSpec>? specs))
+            {
+                return false;
+            }
+
+            string? cachedPath = null;
+            bool pathQueried = false;
+            foreach (ManagedProcessSpec spec in specs)
+            {
+                if (ProcessMatcher.Matches(spec.ExecutableName, spec.PathContains, exeName, () =>
+                {
+                    if (!pathQueried)
+                    {
+                        cachedPath = queryFullImagePath(pid);
+                        pathQueried = true;
+                    }
+
+                    return cachedPath;
+                }))
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        public bool TryGetCachedIsInstalled(DateTimeOffset now, TimeSpan ttl, out bool isInstalled)
+        {
+            lock (_installGate)
+            {
+                if (_hasCachedInstall && (now - _lastInstallCheckUtc) < ttl)
+                {
+                    isInstalled = _cachedIsInstalled;
+                    return true;
+                }
+
+                isInstalled = false;
+                return false;
+            }
+        }
+
+        public void UpdateInstallCache(bool isInstalled, DateTimeOffset now)
+        {
+            lock (_installGate)
+            {
+                _hasCachedInstall = true;
+                _cachedIsInstalled = isInstalled;
+                _lastInstallCheckUtc = now;
+            }
+        }
 
         public void SetEnabled(bool enabled) => Volatile.Write(ref _enabled, enabled ? 1 : 0);
 

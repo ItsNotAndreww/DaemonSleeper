@@ -1,0 +1,37 @@
+{
+  "id": "ea-app",
+  "displayName": "EA App",
+  "defaultEnabled": true,
+  "cooldownSeconds": 60,
+  "uiWarning": "Stops EABackgroundService after EA App closes and cloud saves settle; EA Javelin anti-cheat is never touched.",
+  "detectServices": [
+    "EABackgroundService"
+  ],
+  "detectPaths": [
+    "%ProgramFiles%\\Electronic Arts\\EA Desktop"
+  ],
+  "triggerProcesses": [
+    "EADesktop.exe",
+    "EALauncher.exe"
+  ],
+  "managedServices": [
+    {
+      "name": "EABackgroundService",
+      "startOnWake": true
+    }
+  ],
+  "managedProcesses": [
+    {
+      "executableName": "EALocalHostSvc.exe",
+      "requireIoIdle": false
+    },
+    {
+      "executableName": "EAConnect_microsoft.exe",
+      "requireIoIdle": false
+    },
+    {
+      "executableName": "Link2EA.exe",
+      "requireIoIdle": false
+    }
+  ]
+}

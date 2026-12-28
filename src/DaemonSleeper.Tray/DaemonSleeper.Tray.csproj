@@ -15,4 +15,8 @@
     <ProjectReference Include="..\DaemonSleeper.Core\DaemonSleeper.Core.csproj" />
   </ItemGroup>
 
+  <ItemGroup>
+    <InternalsVisibleTo Include="DaemonSleeper.Tests" />
+  </ItemGroup>
+
 </Project>

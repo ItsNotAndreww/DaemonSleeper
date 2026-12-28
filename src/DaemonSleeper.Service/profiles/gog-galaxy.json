@@ -1,0 +1,34 @@
+{
+  "id": "gog-galaxy",
+  "displayName": "GOG Galaxy",
+  "defaultEnabled": true,
+  "cooldownSeconds": 60,
+  "uiWarning": "Cleanly stops GOG Galaxy services and Chromium helpers after closing the client and finishing cloud save syncs.",
+  "detectServices": [
+    "GalaxyClientService",
+    "GalaxyCommunication"
+  ],
+  "detectPaths": [
+    "%ProgramFiles(x86)%\\GOG Galaxy",
+    "%ProgramData%\\GOG.com\\Galaxy"
+  ],
+  "triggerProcesses": [
+    "GalaxyClient.exe"
+  ],
+  "managedServices": [
+    {
+      "name": "GalaxyClientService",
+      "startOnWake": true
+    },
+    {
+      "name": "GalaxyCommunication",
+      "startOnWake": true
+    }
+  ],
+  "managedProcesses": [
+    {
+      "executableName": "GalaxyClient Helper.exe",
+      "requireIoIdle": false
+    }
+  ]
+}

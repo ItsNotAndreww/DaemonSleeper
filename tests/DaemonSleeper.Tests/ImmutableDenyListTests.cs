@@ -21,6 +21,8 @@ public sealed class ImmutableDenyListTests
     [InlineData("PnkBstrA")]
     [InlineData("PnkBstrB")]
     [InlineData("randgrid")]
+    [InlineData("atvi-randgrid_sr")]
+    [InlineData("atvi-randgrid_msstore")]
     [InlineData("mhyprot2")]
     [InlineData("mhyprot3")]
     [InlineData("HoYoKProtect")]
@@ -33,6 +35,29 @@ public sealed class ImmutableDenyListTests
         Assert.True(ImmutableDenyList.IsDenied(name + ".exe"));
         Assert.True(ImmutableDenyList.IsDenied(name + ".sys"));
         Assert.True(ImmutableDenyList.IsDenied($@"C:\Windows\System32\drivers\{name}.sys"));
+    }
+
+    [Theory]
+    [InlineData("AGSService")]
+    [InlineData("AGMService")]
+    [InlineData("AdobeGCClient")]
+    [InlineData("AdobeGCClient.exe")]
+    [InlineData("AdskLicensingService")]
+    [InlineData("AdskNLM")]
+    [InlineData("NVDisplay.ContainerLocalSystem")]
+    [InlineData("AMD External Events Utility")]
+    [InlineData("ClickToRunSvc")]
+    [InlineData("GamingServices")]
+    [InlineData("GamingServicesNet")]
+    [InlineData("SteelSeriesSonar")]
+    [InlineData("SteelSeriesSonar.exe")]
+    [InlineData("WavelinkSEService")]
+    [InlineData("vgtray.exe")]
+    public void DrmDisplayAudioAndCriticalEntries_AreDenied(string name)
+    {
+        Assert.True(ImmutableDenyList.IsDenied(name));
+        Assert.True(ImmutableDenyList.IsDenied(name.ToLowerInvariant()));
+        Assert.True(ImmutableDenyList.IsDenied(name.ToUpperInvariant()));
     }
 
     [Theory]
@@ -59,9 +84,9 @@ public sealed class ImmutableDenyListTests
     }
 
     [Fact]
-    public void ExactEntryCount_Is35()
+    public void ExactEntryCount_Is49()
     {
-        Assert.Equal(35, ImmutableDenyList.Entries.Count);
+        Assert.Equal(49, ImmutableDenyList.Entries.Count);
     }
 
     [Theory]

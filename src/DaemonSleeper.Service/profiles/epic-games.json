@@ -1,0 +1,29 @@
+{
+  "id": "epic-games",
+  "displayName": "Epic Games Launcher",
+  "defaultEnabled": true,
+  "cooldownSeconds": 60,
+  "uiWarning": "Stops EpicWebHelper and EpicOnlineServices after exit; EOS stays Manual so cross-play games still work.",
+  "detectServices": [
+    "EpicOnlineServices"
+  ],
+  "detectPaths": [
+    "%ProgramFiles(x86)%\\Epic Games\\Launcher",
+    "%ProgramFiles%\\Epic Games\\Launcher"
+  ],
+  "triggerProcesses": [
+    "EpicGamesLauncher.exe"
+  ],
+  "managedServices": [
+    {
+      "name": "EpicOnlineServices",
+      "startOnWake": true
+    }
+  ],
+  "managedProcesses": [
+    {
+      "executableName": "EpicWebHelper.exe",
+      "requireIoIdle": false
+    }
+  ]
+}

@@ -47,14 +47,16 @@ public sealed class SettingsStore
         }
     }
 
-    public bool IsProfileEnabled(string profileId)
+    public bool IsProfileEnabled(string profileId, bool defaultEnabled = true)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(profileId);
 
         lock (_gate)
         {
             DaemonSettings settings = LoadUnsafe();
-            return !settings.ProfileEnabledOverrides.TryGetValue(profileId, out bool enabled) || enabled;
+            return settings.ProfileEnabledOverrides.TryGetValue(profileId, out bool enabled)
+                ? enabled
+                : defaultEnabled;
         }
     }
 

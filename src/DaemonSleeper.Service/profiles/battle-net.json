@@ -1,0 +1,34 @@
+{
+  "id": "battle-net",
+  "displayName": "Battle.net",
+  "defaultEnabled": true,
+  "cooldownSeconds": 60,
+  "uiWarning": "Stops Battle.net Update Agent and battlenet_helpersvc after patching completes; Call of Duty RICOCHET anti-cheat is never touched.",
+  "detectServices": [
+    "battlenet_helpersvc"
+  ],
+  "detectPaths": [
+    "%ProgramFiles(x86)%\\Battle.net",
+    "%ProgramData%\\Battle.net\\Agent"
+  ],
+  "triggerProcesses": [
+    "Battle.net.exe"
+  ],
+  "managedServices": [
+    {
+      "name": "battlenet_helpersvc",
+      "startOnWake": true
+    }
+  ],
+  "managedProcesses": [
+    {
+      "executableName": "Agent.exe",
+      "requireIoIdle": true,
+      "pathContains": "\\Battle.net\\Agent\\"
+    },
+    {
+      "executableName": "Battle.net Helper.exe",
+      "requireIoIdle": false
+    }
+  ]
+}

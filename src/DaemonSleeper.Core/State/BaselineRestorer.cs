@@ -9,7 +9,7 @@ public static class BaselineRestorer
 {
     public static async Task<RestoreAllResult> RestoreAllAsync(
         BaselineStore baselineStore,
-        ServiceControlManager scm,
+        IServiceControlManager scm,
         Action<string>? log = null,
         CancellationToken cancellationToken = default,
         ISet<string>? allowedServiceNames = null)
@@ -57,6 +57,13 @@ public static class BaselineRestorer
             if (entry.OriginalStartType == ServiceStartMode.Unknown)
             {
                 log?.Invoke($"[SKIP] '{entry.ServiceName}' has unknown original start type.");
+                skipped++;
+                continue;
+            }
+
+            if (entry.OriginalStartType == ServiceStartMode.Disabled)
+            {
+                log?.Invoke($"[SKIP] '{entry.ServiceName}' was already Disabled in baseline; leaving untouched.");
                 skipped++;
                 continue;
             }

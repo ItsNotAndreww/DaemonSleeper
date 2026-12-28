@@ -34,6 +34,26 @@ public sealed class SettingsStoreTests : IDisposable
     }
 
     [Fact]
+    public void IsProfileEnabled_RespectsDefaultEnabledFalse_UntilUserOverrideSet()
+    {
+        var store = new SettingsStore(_settingsPath);
+
+        Assert.False(store.Exists);
+        Assert.False(store.IsProfileEnabled("curseforge-overwolf", defaultEnabled: false));
+
+        // Unrelated override in settings.json must not flip curseforge-overwolf on.
+        store.SetProfileEnabled("adobe-cc", enabled: true);
+        Assert.False(store.IsProfileEnabled("curseforge-overwolf", defaultEnabled: false));
+
+        // Explicit user override takes precedence over defaultEnabled: false.
+        store.SetProfileEnabled("curseforge-overwolf", enabled: true);
+        Assert.True(store.IsProfileEnabled("curseforge-overwolf", defaultEnabled: false));
+
+        store.SetProfileEnabled("curseforge-overwolf", enabled: false);
+        Assert.False(store.IsProfileEnabled("curseforge-overwolf", defaultEnabled: false));
+    }
+
+    [Fact]
     public void SetProfileEnabled_WritesAtomicallyWithNoLeftoverTempFile_AndReloads()
     {
         var store = new SettingsStore(_settingsPath);

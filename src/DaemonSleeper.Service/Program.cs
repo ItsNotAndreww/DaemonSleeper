@@ -130,6 +130,12 @@ static async Task<int> RunRestoreAsync()
             continue;
         }
 
+        if (entry.OriginalStartType == ServiceStartMode.Disabled)
+        {
+            Console.WriteLine($"[SKIP] '{entry.ServiceName}' was already Disabled in baseline; leaving untouched.");
+            continue;
+        }
+
         ServiceOperationResult configResult = scm.SetStartMode(
             entry.ServiceName,
             entry.OriginalStartType,

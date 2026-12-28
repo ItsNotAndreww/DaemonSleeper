@@ -487,21 +487,31 @@ internal sealed partial class TrayApplicationContext : ApplicationContext
             IReadOnlyList<ProfileStatusDto> profiles = _lastSnapshot?.Profiles ?? [];
             if (_serviceOnline && profiles.Count > 0)
             {
-                foreach (ProfileStatusDto profile in profiles)
+                List<ProfileStatusDto> installedProfiles = [.. profiles.Where(p => p.IsInstalled)];
+                List<ProfileStatusDto> uninstalledProfiles = [.. profiles.Where(p => !p.IsInstalled)];
+                IReadOnlyList<ProfileStatusDto> primaryProfiles = installedProfiles.Count > 0 ? installedProfiles : profiles;
+
+                foreach (ProfileStatusDto profile in primaryProfiles)
                 {
-                    string id = profile.Id;
-                    bool nextEnabled = !profile.Enabled;
-                    var toggleItem = new ToolStripMenuItem($"{profile.DisplayName} [{FormatProfileState(profile)}]")
+                    _menu.Items.Add(CreateProfileToggleMenuItem(profile));
+                }
+
+                if (installedProfiles.Count > 0 && uninstalledProfiles.Count > 0)
+                {
+                    var uninstalledMenu = new ToolStripMenuItem($"Not Installed ({uninstalledProfiles.Count})")
                     {
-                        Checked = profile.Enabled,
                         Enabled = !_actionInFlight
                     };
-                    toggleItem.Click += (_, _) => RunUiAsync(() => ExecuteProfileToggleAsync(id, nextEnabled));
-                    _menu.Items.Add(toggleItem);
+                    foreach (ProfileStatusDto profile in uninstalledProfiles)
+                    {
+                        uninstalledMenu.DropDownItems.Add(CreateProfileToggleMenuItem(profile));
+                    }
+
+                    _menu.Items.Add(uninstalledMenu);
                 }
 
                 var manualMenu = new ToolStripMenuItem("Sleep / Wake") { Enabled = !_actionInFlight };
-                foreach (ProfileStatusDto profile in profiles)
+                foreach (ProfileStatusDto profile in primaryProfiles)
                 {
                     string id = profile.Id;
                     var wakeItem = new ToolStripMenuItem($"Wake {profile.DisplayName}")
@@ -557,6 +567,19 @@ internal sealed partial class TrayApplicationContext : ApplicationContext
         {
             _menu.ResumeLayout();
         }
+    }
+
+    private ToolStripMenuItem CreateProfileToggleMenuItem(ProfileStatusDto profile)
+    {
+        string id = profile.Id;
+        bool nextEnabled = !profile.Enabled;
+        var toggleItem = new ToolStripMenuItem($"{profile.DisplayName} [{FormatProfileState(profile)}]")
+        {
+            Checked = profile.Enabled,
+            Enabled = !_actionInFlight
+        };
+        toggleItem.Click += (_, _) => RunUiAsync(() => ExecuteProfileToggleAsync(id, nextEnabled));
+        return toggleItem;
     }
 
     protected override void Dispose(bool disposing)

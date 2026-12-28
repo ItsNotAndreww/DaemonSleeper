@@ -21,11 +21,29 @@ public static class ImmutableDenyList
         "PnkBstrA",
         "PnkBstrB",
         "randgrid",
+        "atvi-randgrid_sr",
+        "atvi-randgrid_msstore",
         "mhyprot2",
         "mhyprot3",
         "HoYoKProtect",
         "GameGuard",
         "xhunter1",
+
+        // DRM and licensing services / processes
+        "AGSService",
+        "AGMService",
+        "AdobeGCClient",
+        "AdskLicensingService",
+        "AdskNLM",
+
+        // Critical Display / Audio / Gaming OS services and processes
+        "NVDisplay.ContainerLocalSystem",
+        "AMD External Events Utility",
+        "ClickToRunSvc",
+        "GamingServices",
+        "GamingServicesNet",
+        "SteelSeriesSonar",
+        "WavelinkSEService",
 
         // Critical Windows OS and security services / processes
         "System",

@@ -1,0 +1,41 @@
+{
+  "id": "curseforge-overwolf",
+  "displayName": "CurseForge / Overwolf",
+  "defaultEnabled": false,
+  "cooldownSeconds": 60,
+  "uiWarning": "Terminates lingering Overwolf and Chromium ad helpers after closing CurseForge; leave OFF if you rely on Outplayed auto-clipping or in-game overlays.",
+  "detectServices": [
+    "OverwolfUpdater"
+  ],
+  "detectPaths": [
+    "%ProgramFiles(x86)%\\Overwolf",
+    "%LocalAppData%\\Programs\\CurseForge Windows"
+  ],
+  "triggerProcesses": [
+    "CurseForge.exe"
+  ],
+  "managedServices": [
+    {
+      "name": "OverwolfUpdater",
+      "startOnWake": false
+    }
+  ],
+  "managedProcesses": [
+    {
+      "executableName": "Overwolf.exe",
+      "requireIoIdle": true
+    },
+    {
+      "executableName": "OverwolfBrowser.exe",
+      "requireIoIdle": false
+    },
+    {
+      "executableName": "OverwolfHelper.exe",
+      "requireIoIdle": false
+    },
+    {
+      "executableName": "OverwolfLauncher.exe",
+      "requireIoIdle": false
+    }
+  ]
+}

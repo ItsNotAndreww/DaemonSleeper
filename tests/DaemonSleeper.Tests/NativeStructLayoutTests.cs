@@ -89,6 +89,26 @@ public sealed class NativeStructLayoutTests
     }
 
     [Fact]
+    public void ProcessPathHelper_ReadsCurrentProcessFullImagePath()
+    {
+        using Process current = Process.GetCurrentProcess();
+
+        Assert.True(ProcessPathHelper.TryGetFullImagePath((uint)current.Id, out string byPid));
+        Assert.False(string.IsNullOrWhiteSpace(byPid));
+        Assert.True(Path.IsPathRooted(byPid), $"Expected rooted Win32 path, got '{byPid}'.");
+
+        Assert.True(ProcessPathHelper.TryGetFullImagePath(current.Handle, out string byHandle));
+        Assert.Equal(byPid, byHandle, StringComparer.OrdinalIgnoreCase);
+
+        Assert.False(ProcessPathHelper.TryGetFullImagePath(0u, out string zeroPidPath));
+        Assert.Equal(string.Empty, zeroPidPath);
+        Assert.False(ProcessPathHelper.TryGetFullImagePath(0, out string zeroHandlePath));
+        Assert.Equal(string.Empty, zeroHandlePath);
+        Assert.False(ProcessPathHelper.TryGetFullImagePath(-1, out string invalidHandlePath));
+        Assert.Equal(string.Empty, invalidHandlePath);
+    }
+
+    [Fact]
     public void EtwStringDecodingAndBasenameExtraction_HandleNtUnicodeAndAnsiFallback()
     {
         byte[] unicodePath = Encoding.Unicode.GetBytes(@"\Device\HarddiskVolume3\Program Files\Adobe\Adobe Premiere Pro.exe" + "\0");
@@ -188,13 +208,16 @@ public sealed class NativeStructLayoutTests
 
         Assert.NotNull(profile);
         Assert.Equal("adobe-cc", profile.Id);
+        Assert.True(profile.DefaultEnabled);
         Assert.Equal(60, profile.CooldownSeconds);
-        Assert.Equal(10, profile.TriggerExecutables.Count);
+        Assert.Equal(13, profile.TriggerProcesses.Count);
         Assert.Equal(2, profile.ManagedServices.Count);
-        Assert.All(profile.ManagedServices, s => Assert.False(s.StartOnWake));
+        Assert.Contains(profile.ManagedServices, s => s.Name == "AdobeUpdateService" && s.StartOnWake);
+        Assert.Contains(profile.ManagedServices, s => s.Name == "AdobeARMservice" && !s.StartOnWake);
         Assert.DoesNotContain(profile.ManagedServices, s => s.Name.Equals("AGSService", StringComparison.OrdinalIgnoreCase));
         Assert.DoesNotContain(profile.ManagedServices, s => s.Name.Equals("AGMService", StringComparison.OrdinalIgnoreCase));
         Assert.Contains(profile.ManagedProcesses, p => p.ExecutableName == "CoreSync.exe" && p.RequireIoIdle);
+        Assert.Contains(profile.ManagedProcesses, p => p.ExecutableName == "node.exe" && p.PathContains == @"\Adobe\");
     }
 
     [Fact]

@@ -20,14 +20,23 @@ public readonly record struct ServiceConfigInfo(
     ServiceStartMode StartMode,
     bool DelayedAutostart,
     uint CurrentState,
-    int Win32Error = 0);
+    int Win32Error = 0,
+    uint ProcessId = 0);
 
 public readonly record struct ServiceOperationResult(
     ServiceOperationStatus Status,
     int Win32Error = 0,
     string? Message = null);
 
-public sealed partial class ServiceControlManager
+public interface IServiceControlManager
+{
+    ServiceConfigInfo QueryServiceConfig(string serviceName);
+    ServiceOperationResult SetStartMode(string serviceName, ServiceStartMode targetMode, bool? explicitDelayedAutostart = null);
+    Task<ServiceOperationResult> StopServiceAsync(string serviceName, TimeSpan? timeout = null, CancellationToken cancellationToken = default);
+    Task<ServiceOperationResult> StartServiceAsync(string serviceName, TimeSpan? timeout = null, CancellationToken cancellationToken = default);
+}
+
+public sealed partial class ServiceControlManager : IServiceControlManager
 {
     public static readonly TimeSpan DefaultControlTimeout = TimeSpan.FromSeconds(10);
 
@@ -115,16 +124,26 @@ public sealed partial class ServiceControlManager
                     _ => ServiceStartMode.Unknown
                 };
 
-                uint currentState = QueryServiceStatusEx(
+                uint currentState = 0;
+                uint processId = 0;
+                if (QueryServiceStatusEx(
                     hService,
                     ScStatusProcessInfo,
                     out SERVICE_STATUS_PROCESS statusProc,
                     (uint)sizeof(SERVICE_STATUS_PROCESS),
-                    out _)
-                    ? statusProc.dwCurrentState
-                    : 0;
+                    out _))
+                {
+                    currentState = statusProc.dwCurrentState;
+                    processId = statusProc.dwProcessId;
+                }
 
-                return new ServiceConfigInfo(ServiceOperationStatus.Success, mode, delayedAutostart, currentState);
+                return new ServiceConfigInfo(
+                    ServiceOperationStatus.Success,
+                    mode,
+                    delayedAutostart,
+                    currentState,
+                    0,
+                    processId);
             }
             finally
             {

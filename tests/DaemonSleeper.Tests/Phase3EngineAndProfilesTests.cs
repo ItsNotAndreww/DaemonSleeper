@@ -1,0 +1,706 @@
+using System.Text;
+using System.Text.Json;
+using DaemonSleeper.Core.Ipc;
+using DaemonSleeper.Core.Models;
+using DaemonSleeper.Core.Native;
+using DaemonSleeper.Core.Safety;
+using DaemonSleeper.Core.Serialization;
+using DaemonSleeper.Core.State;
+using DaemonSleeper.Tray;
+
+namespace DaemonSleeper.Tests;
+
+public sealed class Phase3EngineAndProfilesTests : IDisposable
+{
+    private static readonly string ProfilesDirectory = Path.GetFullPath(
+        Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "..", "src", "DaemonSleeper.Service", "profiles"));
+
+    private static readonly string[] ExpectedProfileFiles =
+    [
+        "adobe-cc.json",
+        "autodesk-suite.json",
+        "battle-net.json",
+        "curseforge-overwolf.json",
+        "ea-app.json",
+        "epic-games.json",
+        "gog-galaxy.json",
+        "rockstar-launcher.json",
+        "ubisoft-connect.json"
+    ];
+
+    private readonly string _tempDir;
+    private readonly string _baselinePath;
+
+    public Phase3EngineAndProfilesTests()
+    {
+        _tempDir = Path.Combine(Path.GetTempPath(), "DaemonSleeperPhase3Tests_" + Guid.NewGuid().ToString("N"));
+        _baselinePath = Path.Combine(_tempDir, "baseline.json");
+    }
+
+    public void Dispose()
+    {
+        if (Directory.Exists(_tempDir))
+        {
+            Directory.Delete(_tempDir, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void BundledProfiles_All9DeserializeCleanly_AreDisjoint_HaveNoDeniedEntries_AndHaveWarnings()
+    {
+        Assert.True(Directory.Exists(ProfilesDirectory), $"Profiles directory missing: {ProfilesDirectory}");
+
+        string[] actualFiles = Directory
+            .GetFiles(ProfilesDirectory, "*.json")
+            .Select(Path.GetFileName)
+            .Where(name => name is not null)
+            .Select(name => name!)
+            .OrderBy(name => name, StringComparer.OrdinalIgnoreCase)
+            .ToArray();
+
+        Assert.Equal(ExpectedProfileFiles, actualFiles);
+
+        var seenIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        foreach (string fileName in ExpectedProfileFiles)
+        {
+            string fullPath = Path.Combine(ProfilesDirectory, fileName);
+            byte[] utf8 = File.ReadAllBytes(fullPath);
+
+            SuiteProfile? profile = DaemonJsonContext.DeserializeUtf8(utf8, DaemonJsonContext.Default.SuiteProfile);
+            Assert.NotNull(profile);
+            Assert.True(seenIds.Add(profile.Id), $"Duplicate profile id '{profile.Id}' in '{fileName}'.");
+            Assert.False(string.IsNullOrWhiteSpace(profile.DisplayName), $"Missing displayName in '{fileName}'.");
+            Assert.False(string.IsNullOrWhiteSpace(profile.UiWarning), $"Missing uiWarning in '{fileName}'.");
+            Assert.True(profile.CooldownSeconds >= 60, $"Profile '{profile.Id}' cooldown must be >= 60s.");
+            Assert.NotEmpty(profile.TriggerProcesses);
+            Assert.NotEmpty(profile.ManagedServices);
+            Assert.NotEmpty(profile.ManagedProcesses);
+
+            // Disjointness invariant: zero overlap between triggerProcesses and managedProcesses.
+            var triggerSet = new HashSet<string>(
+                profile.TriggerProcesses.Select(t => t.ExecutableName),
+                StringComparer.OrdinalIgnoreCase);
+            foreach (ManagedProcessSpec managed in profile.ManagedProcesses)
+            {
+                Assert.False(
+                    triggerSet.Contains(managed.ExecutableName),
+                    $"Profile '{profile.Id}' has overlapping trigger/managed process '{managed.ExecutableName}'.");
+                Assert.False(
+                    ImmutableDenyList.IsDenied(managed.ExecutableName),
+                    $"Profile '{profile.Id}' contains deny-listed managed process '{managed.ExecutableName}'.");
+            }
+
+            foreach (ManagedServiceSpec svc in profile.ManagedServices)
+            {
+                Assert.False(
+                    ImmutableDenyList.IsDenied(svc.Name),
+                    $"Profile '{profile.Id}' contains deny-listed managed service '{svc.Name}'.");
+            }
+
+            foreach (string detectSvc in profile.DetectServices)
+            {
+                Assert.False(
+                    ImmutableDenyList.IsDenied(detectSvc),
+                    $"Profile '{profile.Id}' contains deny-listed detectService '{detectSvc}'.");
+            }
+
+            ProfileValidationResult validation = ProfileValidator.ValidateAndSanitize(profile);
+            Assert.True(validation.IsValid, $"Validation failed for '{fileName}': {validation.Error}");
+            Assert.Empty(validation.BlockedDeniedServices);
+            Assert.Empty(validation.BlockedDeniedProcesses);
+        }
+
+        Assert.Equal(9, seenIds.Count);
+    }
+
+    [Fact]
+    public void BundledProfiles_MatchAuditedOrderingPathFiltersAndDefaultEnabledRules()
+    {
+        SuiteProfile Load(string fileName)
+        {
+            byte[] bytes = File.ReadAllBytes(Path.Combine(ProfilesDirectory, fileName));
+            SuiteProfile? p = DaemonJsonContext.DeserializeUtf8(bytes, DaemonJsonContext.Default.SuiteProfile);
+            Assert.NotNull(p);
+            return p;
+        }
+
+        // Adobe CC: 13 triggers, 2 services, 15 ordered processes ending with path-filtered node.exe
+        SuiteProfile adobe = Load("adobe-cc.json");
+        Assert.True(adobe.DefaultEnabled);
+        Assert.Equal(
+            [
+                "Adobe Desktop Service.exe",
+                "CoreSync.exe",
+                "CCLibrary.exe",
+                "AdobeCollabSync.exe",
+                "Creative Cloud UI Helper.exe",
+                "Creative Cloud Helper.exe",
+                "Adobe CEF Helper.exe",
+                "CCXProcess.exe",
+                "AdobeIPCBroker.exe",
+                "AdobeNotificationClient.exe",
+                "AcrobatNotificationClient.exe",
+                "AcroTray.exe",
+                "Adobe Crash Processor.exe",
+                "LogTransport2.exe",
+                "node.exe"
+            ],
+            adobe.ManagedProcesses.Select(p => p.ExecutableName).ToArray());
+        Assert.Equal(@"\Adobe\", adobe.ManagedProcesses[^1].PathContains);
+
+        // CurseForge / Overwolf: defaultEnabled MUST be false, parent Overwolf.exe first
+        SuiteProfile curseforge = Load("curseforge-overwolf.json");
+        Assert.False(curseforge.DefaultEnabled);
+        Assert.Equal(
+            ["Overwolf.exe", "OverwolfBrowser.exe", "OverwolfHelper.exe", "OverwolfLauncher.exe"],
+            curseforge.ManagedProcesses.Select(p => p.ExecutableName).ToArray());
+        Assert.True(curseforge.ManagedProcesses[0].RequireIoIdle);
+
+        // Battle.net: Agent.exe pathContains "\Battle.net\Agent\"
+        SuiteProfile bnet = Load("battle-net.json");
+        Assert.True(bnet.DefaultEnabled);
+        Assert.Equal("Agent.exe", bnet.ManagedProcesses[0].ExecutableName);
+        Assert.True(bnet.ManagedProcesses[0].RequireIoIdle);
+        Assert.Equal(@"\Battle.net\Agent\", bnet.ManagedProcesses[0].PathContains);
+
+        // Autodesk: streamer.exe pathContains "\Autodesk\"
+        SuiteProfile autodesk = Load("autodesk-suite.json");
+        Assert.True(autodesk.DefaultEnabled);
+        Assert.Equal("streamer.exe", autodesk.ManagedProcesses[^1].ExecutableName);
+        Assert.True(autodesk.ManagedProcesses[^1].RequireIoIdle);
+        Assert.Equal(@"\Autodesk\", autodesk.ManagedProcesses[^1].PathContains);
+
+        // Rockstar: trigger Launcher.exe pathContains "\Rockstar Games\Launcher\"
+        SuiteProfile rockstar = Load("rockstar-launcher.json");
+        Assert.True(rockstar.DefaultEnabled);
+        TriggerProcessSpec rockstarTrigger = Assert.Single(rockstar.TriggerProcesses);
+        Assert.Equal("Launcher.exe", rockstarTrigger.ExecutableName);
+        Assert.Equal(@"\Rockstar Games\Launcher\", rockstarTrigger.PathContains);
+
+        // EA App: cooldown >= 60s
+        SuiteProfile ea = Load("ea-app.json");
+        Assert.True(ea.DefaultEnabled);
+        Assert.True(ea.CooldownSeconds >= 60);
+    }
+
+    [Fact]
+    public void ProfileValidator_RejectsOverlappingTriggerAndManagedProcesses()
+    {
+        var invalidProfile = new SuiteProfile
+        {
+            Id = "overlap-test",
+            DisplayName = "Overlap Test",
+            TriggerProcesses = [new TriggerProcessSpec { ExecutableName = "Creative Cloud.exe" }],
+            ManagedServices = [],
+            ManagedProcesses = [new ManagedProcessSpec { ExecutableName = "creative cloud.exe", RequireIoIdle = false }]
+        };
+
+        ProfileValidationResult result = ProfileValidator.ValidateAndSanitize(invalidProfile);
+
+        Assert.False(result.IsValid);
+        Assert.Null(result.SanitizedProfile);
+        Assert.Contains("disjointness", result.Error, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public void ProcessMatcher_PathContains_HandlesMatchMismatchAndInaccessibleFailSafe()
+    {
+        // Match (case-insensitive)
+        Assert.True(ProcessMatcher.Matches(
+            "node.exe",
+            @"\Adobe\",
+            "NODE.EXE",
+            () => @"C:\Program Files (x86)\Common Files\adobe\Creative Cloud Libraries\libs\node.exe"));
+
+        // Mismatch (unrelated node.exe)
+        Assert.False(ProcessMatcher.Matches(
+            "node.exe",
+            @"\Adobe\",
+            "node.exe",
+            () => @"C:\Program Files\nodejs\node.exe"));
+
+        // Inaccessible full path (null or empty) -> fail-safe skip
+        Assert.False(ProcessMatcher.Matches(
+            "Launcher.exe",
+            @"\Rockstar Games\Launcher\",
+            "Launcher.exe",
+            () => null));
+
+        Assert.False(ProcessMatcher.Matches(
+            "Launcher.exe",
+            @"\Rockstar Games\Launcher\",
+            "Launcher.exe",
+            () => string.Empty));
+
+        // No pathContains -> does not even need to query full image path
+        bool queried = false;
+        Assert.True(ProcessMatcher.Matches(
+            "EpicWebHelper.exe",
+            null,
+            "EpicWebHelper.exe",
+            () =>
+            {
+                queried = true;
+                return null;
+            }));
+        Assert.False(queried);
+    }
+
+    [Fact]
+    public void ProcessSpecConverters_SupportBothStringAndObjectEntries_AndRejectMalformedJson()
+    {
+        const string mixedJson = """
+            {
+              "id": "mixed-spec",
+              "displayName": "Mixed Spec",
+              "defaultEnabled": false,
+              "triggerProcesses": [
+                "SimpleTrigger.exe",
+                { "executableName": "Launcher.exe", "pathContains": "\\Rockstar Games\\Launcher\\" }
+              ],
+              "managedServices": [],
+              "managedProcesses": [
+                "SimpleHelper.exe",
+                { "executableName": "node.exe", "requireIoIdle": true, "pathContains": "\\Adobe\\" }
+              ]
+            }
+            """;
+
+        SuiteProfile? parsed = DaemonJsonContext.DeserializeUtf8(
+            Encoding.UTF8.GetBytes(mixedJson),
+            DaemonJsonContext.Default.SuiteProfile);
+
+        Assert.NotNull(parsed);
+        Assert.False(parsed.DefaultEnabled);
+        Assert.Equal(2, parsed.TriggerProcesses.Count);
+        Assert.Equal("SimpleTrigger.exe", parsed.TriggerProcesses[0].ExecutableName);
+        Assert.Null(parsed.TriggerProcesses[0].PathContains);
+        Assert.Equal("Launcher.exe", parsed.TriggerProcesses[1].ExecutableName);
+        Assert.Equal(@"\Rockstar Games\Launcher\", parsed.TriggerProcesses[1].PathContains);
+
+        Assert.Equal(2, parsed.ManagedProcesses.Count);
+        Assert.Equal("SimpleHelper.exe", parsed.ManagedProcesses[0].ExecutableName);
+        Assert.False(parsed.ManagedProcesses[0].RequireIoIdle);
+        Assert.Equal("node.exe", parsed.ManagedProcesses[1].ExecutableName);
+        Assert.True(parsed.ManagedProcesses[1].RequireIoIdle);
+        Assert.Equal(@"\Adobe\", parsed.ManagedProcesses[1].PathContains);
+
+        const string badBoolJson = """
+            {
+              "id": "bad",
+              "displayName": "Bad",
+              "triggerProcesses": ["A.exe"],
+              "managedServices": [],
+              "managedProcesses": [{ "executableName": "B.exe", "requireIoIdle": "yes" }]
+            }
+            """;
+
+        Assert.Throws<JsonException>(() =>
+            DaemonJsonContext.DeserializeUtf8(Encoding.UTF8.GetBytes(badBoolJson), DaemonJsonContext.Default.SuiteProfile));
+    }
+
+    [Fact]
+    public async Task SleepExecutor_StopsScmServicesFirst_ThenTerminatesProcessesInExactJsonOrder_WithPathFilter()
+    {
+        var profile = new SuiteProfile
+        {
+            Id = "ordering-test",
+            DisplayName = "Ordering Test",
+            TriggerProcesses = [new TriggerProcessSpec { ExecutableName = "MainApp.exe" }],
+            ManagedServices =
+            [
+                new ManagedServiceSpec { Name = "SvcFirst", StartOnWake = true },
+                new ManagedServiceSpec { Name = "SvcSecond", StartOnWake = false }
+            ],
+            ManagedProcesses =
+            [
+                new ManagedProcessSpec { ExecutableName = "Parent.exe", RequireIoIdle = true },
+                new ManagedProcessSpec { ExecutableName = "ChildA.exe", RequireIoIdle = false },
+                new ManagedProcessSpec { ExecutableName = "ChildB.exe", RequireIoIdle = false },
+                new ManagedProcessSpec { ExecutableName = "node.exe", RequireIoIdle = false, PathContains = @"\Adobe\" }
+            ]
+        };
+
+        var events = new List<string>();
+        var fakeScm = new FakeServiceControlManager(events);
+        fakeScm.Services["SvcFirst"] = new ServiceConfigInfo(
+            ServiceOperationStatus.Success,
+            ServiceStartMode.Automatic,
+            DelayedAutostart: false,
+            CurrentState: ServiceControlManager.ServiceRunning);
+        fakeScm.Services["SvcSecond"] = new ServiceConfigInfo(
+            ServiceOperationStatus.Success,
+            ServiceStartMode.Manual,
+            DelayedAutostart: false,
+            CurrentState: ServiceControlManager.ServiceRunning);
+
+        var baselineStore = new BaselineStore(_baselinePath);
+
+        // Deliberately supply running processes in REVERSE order of JSON declaration
+        // plus three node.exe instances: Adobe (match), user dev (mismatch), and inaccessible (null).
+        var running = new Dictionary<uint, string>
+        {
+            [500] = "node.exe",
+            [501] = "node.exe",
+            [502] = "node.exe",
+            [400] = "ChildB.exe",
+            [300] = "ChildA.exe",
+            [200] = "Parent.exe"
+        };
+
+        var paths = new Dictionary<uint, string?>
+        {
+            [500] = @"C:\Users\Dev\nodejs\node.exe",
+            [501] = null,
+            [502] = @"C:\Program Files\Common Files\Adobe\Creative Cloud\node.exe"
+        };
+
+        SleepExecutionResult result = await SleepExecutor.ExecuteAsync(
+            profile: profile,
+            dryRun: false,
+            scm: fakeScm,
+            baselineStore: baselineStore,
+            getRunningProcesses: () => running,
+            queryFullImagePath: pid => paths.GetValueOrDefault(pid),
+            terminateProcess: (pid, exe, pathContains) =>
+            {
+                events.Add($"KILL:{exe}:{pid}");
+                return new ProcessTerminationOutcome(Terminated: true, FreedBytes: 10UL * 1024 * 1024);
+            },
+            shouldContinue: () => true);
+
+        Assert.Equal(4, result.TerminatedCount);
+        Assert.Equal(40UL * 1024 * 1024, result.FreedBytes);
+
+        // Verify strict SCM-before-process ordering AND exact parent-before-child JSON order
+        Assert.Equal(
+            [
+                "SET:SvcFirst:Manual",
+                "STOP:SvcFirst",
+                "STOP:SvcSecond",
+                "KILL:Parent.exe:200",
+                "KILL:ChildA.exe:300",
+                "KILL:ChildB.exe:400",
+                "KILL:node.exe:502"
+            ],
+            events);
+
+        // Unrelated node.exe (500) and inaccessible node.exe (501) must never be killed.
+        Assert.DoesNotContain(events, e => e.EndsWith(":500", StringComparison.Ordinal));
+        Assert.DoesNotContain(events, e => e.EndsWith(":501", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task SleepExecutor_NeverModifiesDisabledServicesInScmOrBaseline_AndProtectsActiveServiceHostPid()
+    {
+        var baselineStore = new BaselineStore(_baselinePath);
+        baselineStore.RecordIfAbsent("AlreadyDisabledInBaseline", ServiceStartMode.Disabled, originalDelayedAutostart: false);
+
+        var profile = new SuiteProfile
+        {
+            Id = "safety-test",
+            DisplayName = "Safety Test",
+            TriggerProcesses = [new TriggerProcessSpec { ExecutableName = "App.exe" }],
+            ManagedServices =
+            [
+                new ManagedServiceSpec { Name = "AlreadyDisabledInBaseline", StartOnWake = true },
+                new ManagedServiceSpec { Name = "DisabledInScm", StartOnWake = true },
+                new ManagedServiceSpec { Name = "StuckService", StartOnWake = true },
+                new ManagedServiceSpec { Name = "StoppingLagService", StartOnWake = true }
+            ],
+            ManagedProcesses =
+            [
+                new ManagedProcessSpec { ExecutableName = "StuckHost.exe", RequireIoIdle = false },
+                new ManagedProcessSpec { ExecutableName = "LaggingHost.exe", RequireIoIdle = false },
+                new ManagedProcessSpec { ExecutableName = "NormalHelper.exe", RequireIoIdle = false }
+            ]
+        };
+
+        var events = new List<string>();
+        var fakeScm = new FakeServiceControlManager(events);
+        fakeScm.Services["AlreadyDisabledInBaseline"] = new ServiceConfigInfo(
+            ServiceOperationStatus.Success,
+            ServiceStartMode.Automatic, // Even if SCM reports Automatic, baseline.json Disabled MUST prevent modification
+            false,
+            ServiceControlManager.ServiceRunning);
+        fakeScm.Services["DisabledInScm"] = new ServiceConfigInfo(
+            ServiceOperationStatus.Success,
+            ServiceStartMode.Disabled,
+            false,
+            ServiceControlManager.ServiceStopped);
+        fakeScm.Services["StuckService"] = new ServiceConfigInfo(
+            ServiceOperationStatus.Success,
+            ServiceStartMode.Manual,
+            false,
+            ServiceControlManager.ServiceRunning,
+            ProcessId: 9001);
+        fakeScm.StopOverride["StuckService"] = new ServiceOperationResult(ServiceOperationStatus.TimedOut);
+        fakeScm.Services["StoppingLagService"] = new ServiceConfigInfo(
+            ServiceOperationStatus.Success,
+            ServiceStartMode.Manual,
+            false,
+            ServiceControlManager.ServiceRunning,
+            ProcessId: 9003);
+
+        var running = new Dictionary<uint, string>
+        {
+            [9001] = "StuckHost.exe",
+            [9002] = "NormalHelper.exe",
+            [9003] = "LaggingHost.exe"
+        };
+
+        SleepExecutionResult result = await SleepExecutor.ExecuteAsync(
+            profile: profile,
+            dryRun: false,
+            scm: fakeScm,
+            baselineStore: baselineStore,
+            getRunningProcesses: () => running,
+            queryFullImagePath: _ => null,
+            terminateProcess: (pid, exe, _) =>
+            {
+                events.Add($"KILL:{exe}:{pid}");
+                return new ProcessTerminationOutcome(Terminated: true, FreedBytes: 1024);
+            },
+            shouldContinue: () => true);
+
+        Assert.Equal(1, result.TerminatedCount);
+        Assert.Equal(["STOP:StuckService", "STOP:StoppingLagService", "KILL:NormalHelper.exe:9002"], events);
+        Assert.DoesNotContain(events, e => e.Contains("AlreadyDisabledInBaseline", StringComparison.OrdinalIgnoreCase));
+        Assert.DoesNotContain(events, e => e.Contains("DisabledInScm", StringComparison.OrdinalIgnoreCase));
+        Assert.DoesNotContain(events, e => e.Contains("9001", StringComparison.Ordinal));
+        Assert.DoesNotContain(events, e => e.Contains("9003", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task BaselineRestorer_NeverModifiesServicesRecordedAsDisabledInBaseline()
+    {
+        var baselineStore = new BaselineStore(_baselinePath);
+        baselineStore.RecordIfAbsent("UserDisabledSvc", ServiceStartMode.Disabled, originalDelayedAutostart: false);
+        baselineStore.RecordIfAbsent("NormalAutoSvc", ServiceStartMode.Automatic, originalDelayedAutostart: false);
+
+        var events = new List<string>();
+        var fakeScm = new FakeServiceControlManager(events);
+        fakeScm.Services["UserDisabledSvc"] = new ServiceConfigInfo(
+            ServiceOperationStatus.Success,
+            ServiceStartMode.Disabled,
+            false,
+            ServiceControlManager.ServiceStopped);
+        fakeScm.Services["NormalAutoSvc"] = new ServiceConfigInfo(
+            ServiceOperationStatus.Success,
+            ServiceStartMode.Manual,
+            false,
+            ServiceControlManager.ServiceStopped);
+
+        RestoreAllResult result = await BaselineRestorer.RestoreAllAsync(
+            baselineStore,
+            fakeScm,
+            allowedServiceNames: new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "UserDisabledSvc", "NormalAutoSvc" });
+
+        Assert.Equal(1, result.RestoredServices);
+        Assert.Equal(1, result.SkippedServices);
+        Assert.Equal(0, result.FailedServices);
+        Assert.Equal(["SET:NormalAutoSvc:Automatic", "START:NormalAutoSvc"], events);
+    }
+
+    [Fact]
+    public void ProfileInstallationDetector_DetectsViaTriggerScmOrPaths_IncludingLocalSystemUserProfileFallback()
+    {
+        var profile = new SuiteProfile
+        {
+            Id = "curseforge-overwolf",
+            DisplayName = "CurseForge / Overwolf",
+            DefaultEnabled = false,
+            DetectServices = ["OverwolfUpdater"],
+            DetectPaths = [@"%LocalAppData%\Programs\CurseForge Windows"],
+            TriggerProcesses = [new TriggerProcessSpec { ExecutableName = "CurseForge.exe" }],
+            ManagedServices = [new ManagedServiceSpec { Name = "OverwolfUpdater", StartOnWake = false }],
+            ManagedProcesses = [new ManagedProcessSpec { ExecutableName = "Overwolf.exe", RequireIoIdle = true }]
+        };
+
+        var emptyScm = new FakeServiceControlManager([]);
+
+        // 1. Not installed when nothing matches
+        Assert.False(ProfileInstallationDetector.IsInstalled(
+            profile,
+            emptyScm,
+            hasRunningTriggerProcess: false,
+            pathExists: _ => false,
+            enumerateUserProfileDirectories: () => [@"C:\Users\Alice"]));
+
+        // 2. Installed when running trigger exists
+        Assert.True(ProfileInstallationDetector.IsInstalled(
+            profile,
+            emptyScm,
+            hasRunningTriggerProcess: true,
+            pathExists: _ => false,
+            enumerateUserProfileDirectories: () => []));
+
+        // 3. Installed when service exists in SCM (even if AccessDenied)
+        var scmWithSvc = new FakeServiceControlManager([]);
+        scmWithSvc.Services["OverwolfUpdater"] = new ServiceConfigInfo(
+            ServiceOperationStatus.AccessDenied,
+            ServiceStartMode.Unknown,
+            false,
+            0);
+        Assert.True(ProfileInstallationDetector.IsInstalled(
+            profile,
+            scmWithSvc,
+            hasRunningTriggerProcess: false,
+            pathExists: _ => false,
+            enumerateUserProfileDirectories: () => []));
+
+        // 4. Installed via %LocalAppData% user profile directory fallback (LocalSystem scenario)
+        Assert.True(ProfileInstallationDetector.IsInstalled(
+            profile,
+            emptyScm,
+            hasRunningTriggerProcess: false,
+            pathExists: p => p.Equals(@"C:\Users\Alice\AppData\Local\Programs\CurseForge Windows", StringComparison.OrdinalIgnoreCase),
+            enumerateUserProfileDirectories: () => [@"C:\Users\Alice"]));
+    }
+
+    [Fact]
+    public void StatusForm_HidesUninstalledProfilesByDefault_AndRevealsThemWhenChecked()
+    {
+        Exception? threadEx = null;
+        var thread = new Thread(() =>
+        {
+            try
+            {
+                using var form = new StatusForm(
+                    onRefresh: () => { },
+                    onSetEnabled: (_, _) => { },
+                    onWake: _ => { },
+                    onSleep: _ => { },
+                    onRestoreAll: () => { });
+
+                var snapshot = new ServiceStatusSnapshot
+                {
+                    DryRun = false,
+                    ServerTimestampUtc = DateTimeOffset.UtcNow,
+                    TotalSessionFreedBytes = 96UL * 1024 * 1024,
+                    Profiles =
+                    [
+                        new ProfileStatusDto
+                        {
+                            Id = "adobe-cc",
+                            DisplayName = "Adobe Creative Cloud",
+                            DefaultEnabled = true,
+                            Enabled = true,
+                            IsInstalled = true,
+                            UiWarning = "Pauses Adobe background sync.",
+                            State = "Sleeping",
+                            SessionFreedBytes = 96UL * 1024 * 1024
+                        },
+                        new ProfileStatusDto
+                        {
+                            Id = "gog-galaxy",
+                            DisplayName = "GOG Galaxy",
+                            DefaultEnabled = true,
+                            Enabled = true,
+                            IsInstalled = false,
+                            UiWarning = "Cleanly stops GOG Galaxy services.",
+                            State = "Sleeping"
+                        }
+                    ]
+                };
+
+                Assert.False(form.ShowUninstalledProfiles);
+
+                form.UpdateView(serviceOnline: true, snapshot, "Connected.", busy: false);
+                Assert.Equal(["adobe-cc"], form.GetVisibleProfileIds());
+                Assert.Equal((true, true), form.GetActionButtonStates());
+
+                form.ShowUninstalledProfiles = true;
+                Assert.Equal(["adobe-cc", "gog-galaxy"], form.GetVisibleProfileIds());
+                Assert.Equal((true, true), form.GetActionButtonStates());
+
+                form.ShowUninstalledProfiles = false;
+                Assert.Equal(["adobe-cc"], form.GetVisibleProfileIds());
+
+                // Verify toggling ShowUninstalledProfiles refreshes Wake/Sleep buttons when 0 apps are installed.
+                var onlyUninstalled = snapshot with
+                {
+                    Profiles = [snapshot.Profiles[1]]
+                };
+                form.UpdateView(serviceOnline: true, onlyUninstalled, "Connected.", busy: false);
+                Assert.Empty(form.GetVisibleProfileIds());
+                Assert.Equal((false, false), form.GetActionButtonStates());
+
+                form.ShowUninstalledProfiles = true;
+                Assert.Equal(["gog-galaxy"], form.GetVisibleProfileIds());
+                Assert.Equal((true, true), form.GetActionButtonStates());
+
+                form.ShowUninstalledProfiles = false;
+                Assert.Empty(form.GetVisibleProfileIds());
+                Assert.Equal((false, false), form.GetActionButtonStates());
+            }
+            catch (Exception ex)
+            {
+                threadEx = ex;
+            }
+        });
+
+        thread.SetApartmentState(ApartmentState.STA);
+        thread.Start();
+        thread.Join();
+
+        Assert.Null(threadEx);
+    }
+
+    private sealed class FakeServiceControlManager(List<string> events) : IServiceControlManager
+    {
+        public Dictionary<string, ServiceConfigInfo> Services { get; } = new(StringComparer.OrdinalIgnoreCase);
+        public Dictionary<string, ServiceOperationResult> StopOverride { get; } = new(StringComparer.OrdinalIgnoreCase);
+
+        public ServiceConfigInfo QueryServiceConfig(string serviceName)
+        {
+            if (Services.TryGetValue(serviceName, out ServiceConfigInfo info))
+            {
+                return info;
+            }
+
+            return new ServiceConfigInfo(ServiceOperationStatus.NotFound, ServiceStartMode.Unknown, false, 0);
+        }
+
+        public ServiceOperationResult SetStartMode(
+            string serviceName,
+            ServiceStartMode targetMode,
+            bool? explicitDelayedAutostart = null)
+        {
+            ImmutableDenyList.ThrowIfDenied(serviceName);
+            events.Add($"SET:{serviceName}:{targetMode}");
+            if (!Services.ContainsKey(serviceName))
+            {
+                return new ServiceOperationResult(ServiceOperationStatus.NotFound);
+            }
+
+            return new ServiceOperationResult(ServiceOperationStatus.Success);
+        }
+
+        public Task<ServiceOperationResult> StopServiceAsync(
+            string serviceName,
+            TimeSpan? timeout = null,
+            CancellationToken cancellationToken = default)
+        {
+            ImmutableDenyList.ThrowIfDenied(serviceName);
+            events.Add($"STOP:{serviceName}");
+            if (StopOverride.TryGetValue(serviceName, out ServiceOperationResult custom))
+            {
+                return Task.FromResult(custom);
+            }
+
+            return Task.FromResult(new ServiceOperationResult(ServiceOperationStatus.Success));
+        }
+
+        public Task<ServiceOperationResult> StartServiceAsync(
+            string serviceName,
+            TimeSpan? timeout = null,
+            CancellationToken cancellationToken = default)
+        {
+            ImmutableDenyList.ThrowIfDenied(serviceName);
+            events.Add($"START:{serviceName}");
+            return Task.FromResult(new ServiceOperationResult(ServiceOperationStatus.Success));
+        }
+    }
+}

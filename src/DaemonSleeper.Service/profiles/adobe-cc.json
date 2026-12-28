@@ -1,48 +1,62 @@
 {
   "id": "adobe-cc",
   "displayName": "Adobe Creative Cloud",
+  "defaultEnabled": true,
   "cooldownSeconds": 60,
-  "triggerExecutables": [
+  "uiWarning": "Pauses Adobe background sync (CoreSync/CC Libraries) and font updates until you reopen an Adobe app; Genuine Service is never touched.",
+  "detectServices": [
+    "AdobeUpdateService",
+    "AdobeARMservice"
+  ],
+  "detectPaths": [
+    "%ProgramFiles%\\Adobe\\Adobe Creative Cloud",
+    "%ProgramFiles(x86)%\\Adobe\\Adobe Creative Cloud",
+    "%ProgramFiles%\\Common Files\\Adobe\\Adobe Desktop Common"
+  ],
+  "triggerProcesses": [
+    "Creative Cloud.exe",
     "Photoshop.exe",
-    "Lightroom.exe",
-    "Lightroom Classic.exe",
+    "Illustrator.exe",
     "Adobe Premiere Pro.exe",
     "AfterFX.exe",
-    "Illustrator.exe",
     "InDesign.exe",
+    "Lightroom.exe",
+    "LightroomCC.exe",
     "Acrobat.exe",
+    "AcroRd32.exe",
+    "Adobe Media Encoder.exe",
     "Adobe Audition.exe",
-    "Adobe Media Encoder.exe"
+    "Bridge.exe"
   ],
   "managedServices": [
     {
       "name": "AdobeUpdateService",
-      "startOnWake": false
+      "startOnWake": true
     },
     {
-      "name": "ARMsvc",
+      "name": "AdobeARMservice",
       "startOnWake": false
     }
   ],
   "managedProcesses": [
     {
-      "executableName": "CCXProcess.exe",
-      "requireIoIdle": false
-    },
-    {
       "executableName": "Adobe Desktop Service.exe",
-      "requireIoIdle": false
+      "requireIoIdle": true
     },
     {
-      "executableName": "AdobeIPCBroker.exe",
-      "requireIoIdle": false
+      "executableName": "CoreSync.exe",
+      "requireIoIdle": true
     },
     {
       "executableName": "CCLibrary.exe",
-      "requireIoIdle": false
+      "requireIoIdle": true
     },
     {
-      "executableName": "Creative Cloud.exe",
+      "executableName": "AdobeCollabSync.exe",
+      "requireIoIdle": true
+    },
+    {
+      "executableName": "Creative Cloud UI Helper.exe",
       "requireIoIdle": false
     },
     {
@@ -50,8 +64,41 @@
       "requireIoIdle": false
     },
     {
-      "executableName": "CoreSync.exe",
-      "requireIoIdle": true
+      "executableName": "Adobe CEF Helper.exe",
+      "requireIoIdle": false
+    },
+    {
+      "executableName": "CCXProcess.exe",
+      "requireIoIdle": false
+    },
+    {
+      "executableName": "AdobeIPCBroker.exe",
+      "requireIoIdle": false
+    },
+    {
+      "executableName": "AdobeNotificationClient.exe",
+      "requireIoIdle": false
+    },
+    {
+      "executableName": "AcrobatNotificationClient.exe",
+      "requireIoIdle": false
+    },
+    {
+      "executableName": "AcroTray.exe",
+      "requireIoIdle": false
+    },
+    {
+      "executableName": "Adobe Crash Processor.exe",
+      "requireIoIdle": false
+    },
+    {
+      "executableName": "LogTransport2.exe",
+      "requireIoIdle": false
+    },
+    {
+      "executableName": "node.exe",
+      "requireIoIdle": false,
+      "pathContains": "\\Adobe\\"
     }
   ]
 }

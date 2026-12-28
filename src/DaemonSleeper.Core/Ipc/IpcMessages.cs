@@ -54,7 +54,10 @@ public sealed record ProfileStatusDto
 {
     public required string Id { get; init; }
     public required string DisplayName { get; init; }
+    public bool DefaultEnabled { get; init; } = true;
     public bool Enabled { get; init; }
+    public bool IsInstalled { get; init; }
+    public string? UiWarning { get; init; }
     public required string State { get; init; }
     public int ActiveTriggerCount { get; init; }
     public int CooldownRemainingSeconds { get; init; }

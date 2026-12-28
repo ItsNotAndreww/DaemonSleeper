@@ -1,0 +1,39 @@
+{
+  "id": "ubisoft-connect",
+  "displayName": "Ubisoft Connect",
+  "defaultEnabled": true,
+  "cooldownSeconds": 60,
+  "uiWarning": "Cleans up Ubisoft Connect Chromium helpers and UpcElevationService after exit and cloud save sync.",
+  "detectServices": [
+    "UpcElevationService"
+  ],
+  "detectPaths": [
+    "%ProgramFiles(x86)%\\Ubisoft\\Ubisoft Game Launcher",
+    "%ProgramFiles%\\Ubisoft\\Ubisoft Game Launcher"
+  ],
+  "triggerProcesses": [
+    "UbisoftConnect.exe",
+    "upc.exe",
+    "UbisoftGameLauncher.exe"
+  ],
+  "managedServices": [
+    {
+      "name": "UpcElevationService",
+      "startOnWake": true
+    }
+  ],
+  "managedProcesses": [
+    {
+      "executableName": "UplayService.exe",
+      "requireIoIdle": true
+    },
+    {
+      "executableName": "UplayWebCore.exe",
+      "requireIoIdle": false
+    },
+    {
+      "executableName": "UbisoftExtension.exe",
+      "requireIoIdle": false
+    }
+  ]
+}
