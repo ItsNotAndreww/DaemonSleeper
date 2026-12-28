@@ -208,10 +208,12 @@ public sealed unsafe partial class EtwProcessWatcher : IDisposable
         }
     }
 
-    public IReadOnlyDictionary<uint, string> GetProcessSnapshot()
+    public IReadOnlyDictionary<uint, string> GetTrackedProcessesSnapshot()
     {
         return new Dictionary<uint, string>(_pidToExe);
     }
+
+    public IReadOnlyDictionary<uint, string> GetProcessSnapshot() => GetTrackedProcessesSnapshot();
 
     public IReadOnlyList<(uint Pid, string ExeName)> GetRunningProcessesMatching(Func<string, bool> predicate)
     {

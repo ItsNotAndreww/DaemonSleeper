@@ -258,4 +258,109 @@ public sealed class ProfileStateMachine
             return new StateTransitionResult(previous, _state, ProfileAction.None);
         }
     }
+
+    public void Reset(ProfileState state = ProfileState.Sleeping)
+    {
+        lock (_gate)
+        {
+            _activeTriggerPids.Clear();
+            _respawnTimestamps.Clear();
+            _cooldownEndsAt = null;
+            _state = state;
+        }
+    }
+
+    public ProfileState ReinitializeFromSnapshot(
+        IEnumerable<uint> activeTriggerPids,
+        bool hasActiveBackgroundDaemons,
+        DateTimeOffset now)
+    {
+        ArgumentNullException.ThrowIfNull(activeTriggerPids);
+
+        lock (_gate)
+        {
+            _activeTriggerPids.Clear();
+            _respawnTimestamps.Clear();
+            _cooldownEndsAt = null;
+
+            foreach (uint pid in activeTriggerPids)
+            {
+                _activeTriggerPids.Add(pid);
+            }
+
+            if (_activeTriggerPids.Count > 0)
+            {
+                _state = ProfileState.Awake;
+            }
+            else if (hasActiveBackgroundDaemons)
+            {
+                _cooldownEndsAt = now + CooldownDuration;
+                _state = ProfileState.Cooldown;
+            }
+            else
+            {
+                _state = ProfileState.Sleeping;
+            }
+
+            return _state;
+        }
+    }
+
+    public void ForceAwake()
+    {
+        lock (_gate)
+        {
+            _cooldownEndsAt = null;
+            _respawnTimestamps.Clear();
+            _state = ProfileState.Awake;
+        }
+    }
+
+    public void ForceSyncDeferred()
+    {
+        lock (_gate)
+        {
+            _cooldownEndsAt = null;
+            _state = ProfileState.SyncDeferred;
+        }
+    }
+
+    public bool TryForceSyncDeferred()
+    {
+        lock (_gate)
+        {
+            if (_activeTriggerPids.Count > 0)
+            {
+                return false;
+            }
+
+            _cooldownEndsAt = null;
+            _state = ProfileState.SyncDeferred;
+            return true;
+        }
+    }
+
+    public void ForceSleeping()
+    {
+        lock (_gate)
+        {
+            _cooldownEndsAt = null;
+            _state = ProfileState.Sleeping;
+        }
+    }
+
+    public bool TryForceSleeping()
+    {
+        lock (_gate)
+        {
+            if (_activeTriggerPids.Count > 0)
+            {
+                return false;
+            }
+
+            _cooldownEndsAt = null;
+            _state = ProfileState.Sleeping;
+            return true;
+        }
+    }
 }

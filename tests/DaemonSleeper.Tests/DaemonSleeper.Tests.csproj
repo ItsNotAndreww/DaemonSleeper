@@ -18,6 +18,8 @@
 
   <ItemGroup>
     <ProjectReference Include="..\..\src\DaemonSleeper.Core\DaemonSleeper.Core.csproj" />
+    <ProjectReference Include="..\..\src\DaemonSleeper.Service\DaemonSleeper.Service.csproj" />
+    <ProjectReference Include="..\..\src\DaemonSleeper.Tray\DaemonSleeper.Tray.csproj" />
   </ItemGroup>
 
   <ItemGroup>

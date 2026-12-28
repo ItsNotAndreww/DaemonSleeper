@@ -48,3 +48,9 @@ public sealed record BaselineSnapshot
     public DateTimeOffset CreatedUtc { get; init; } = DateTimeOffset.UtcNow;
     public Dictionary<string, ServiceBaselineEntry> Services { get; init; } = new(StringComparer.OrdinalIgnoreCase);
 }
+
+public sealed record DaemonSettings
+{
+    public int SchemaVersion { get; init; } = 1;
+    public Dictionary<string, bool> ProfileEnabledOverrides { get; init; } = new(StringComparer.OrdinalIgnoreCase);
+}

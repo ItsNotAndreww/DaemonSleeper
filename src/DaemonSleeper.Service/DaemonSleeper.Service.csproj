@@ -22,4 +22,8 @@
     <None Include="profiles\*.json" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 
+  <ItemGroup>
+    <InternalsVisibleTo Include="DaemonSleeper.Tests" />
+  </ItemGroup>
+
 </Project>

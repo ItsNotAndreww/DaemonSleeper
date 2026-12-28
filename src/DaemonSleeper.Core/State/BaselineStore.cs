@@ -7,10 +7,24 @@ namespace DaemonSleeper.Core.State;
 public sealed class BaselineStore
 {
     private readonly Lock _gate = new();
+    private readonly bool _enforcePrivilegedSecurity;
 
-    public BaselineStore(string? filePath = null)
+    public BaselineStore(string? filePath = null, bool enforcePrivilegedSecurity = false)
     {
         FilePath = string.IsNullOrWhiteSpace(filePath) ? DefaultPath : filePath;
+        _enforcePrivilegedSecurity = enforcePrivilegedSecurity;
+    }
+
+    public void EnsureSecureDirectory()
+    {
+        lock (_gate)
+        {
+            string? directory = Path.GetDirectoryName(FilePath);
+            if (!string.IsNullOrEmpty(directory))
+            {
+                StorageSecurity.EnsureDirectory(directory, _enforcePrivilegedSecurity);
+            }
+        }
     }
 
     public static string DefaultPath =>
@@ -67,46 +81,41 @@ public sealed class BaselineStore
             return new BaselineSnapshot();
         }
 
+        if (_enforcePrivilegedSecurity)
+        {
+            StorageSecurity.VerifyPrivilegedFile(FilePath);
+        }
+
         byte[] utf8 = File.ReadAllBytes(FilePath);
-        BaselineSnapshot? parsed = JsonSerializer.Deserialize(utf8, DaemonJsonContext.Default.BaselineSnapshot);
+        BaselineSnapshot? parsed = DaemonJsonContext.DeserializeUtf8(utf8, DaemonJsonContext.Default.BaselineSnapshot);
         if (parsed is null)
         {
             throw new InvalidDataException($"Baseline store at '{FilePath}' could not be deserialized.");
+        }
+
+        var services = new Dictionary<string, ServiceBaselineEntry>(StringComparer.OrdinalIgnoreCase);
+        if (parsed.Services is not null)
+        {
+            foreach (KeyValuePair<string, ServiceBaselineEntry> kv in parsed.Services)
+            {
+                if (!string.IsNullOrWhiteSpace(kv.Key) && kv.Value is not null)
+                {
+                    services[kv.Key] = kv.Value;
+                }
+            }
         }
 
         return new BaselineSnapshot
         {
             SchemaVersion = parsed.SchemaVersion,
             CreatedUtc = parsed.CreatedUtc,
-            Services = new Dictionary<string, ServiceBaselineEntry>(
-                parsed.Services,
-                StringComparer.OrdinalIgnoreCase)
+            Services = services
         };
     }
 
     private void SaveAtomicUnsafe(BaselineSnapshot snapshot)
     {
-        string? directory = Path.GetDirectoryName(FilePath);
-        if (!string.IsNullOrEmpty(directory))
-        {
-            Directory.CreateDirectory(directory);
-        }
-
-        string tempPath = FilePath + ".tmp";
         byte[] utf8 = JsonSerializer.SerializeToUtf8Bytes(snapshot, DaemonJsonContext.Default.BaselineSnapshot);
-
-        using (var fs = new FileStream(
-            tempPath,
-            FileMode.Create,
-            FileAccess.Write,
-            FileShare.None,
-            bufferSize: 4096,
-            options: FileOptions.WriteThrough))
-        {
-            fs.Write(utf8);
-            fs.Flush(flushToDisk: true);
-        }
-
-        File.Move(tempPath, FilePath, overwrite: true);
+        StorageSecurity.WriteAtomicUtf8(FilePath, utf8, _enforcePrivilegedSecurity);
     }
 }

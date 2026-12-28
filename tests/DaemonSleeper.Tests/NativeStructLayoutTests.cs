@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Text;
@@ -55,6 +56,36 @@ public sealed class NativeStructLayoutTests
         Assert.Equal(4, Unsafe.SizeOf<ServiceControlManager.SERVICE_DELAYED_AUTO_START_INFO>());
         Assert.Equal(28, Unsafe.SizeOf<ServiceControlManager.SERVICE_STATUS>());
         Assert.Equal(36, Unsafe.SizeOf<ServiceControlManager.SERVICE_STATUS_PROCESS>());
+    }
+
+    [Fact]
+    public void ProcessMemoryCountersEx_MatchesExactWindowsX64AbiSizeAndOffsets()
+    {
+        Assert.True(Environment.Is64BitProcess, "DaemonSleeper targets x64 only.");
+
+        Assert.Equal(80, Unsafe.SizeOf<ProcessMemoryHelper.PROCESS_MEMORY_COUNTERS_EX>());
+        Assert.Equal(0x00, (int)Marshal.OffsetOf<ProcessMemoryHelper.PROCESS_MEMORY_COUNTERS_EX>(nameof(ProcessMemoryHelper.PROCESS_MEMORY_COUNTERS_EX.cb)));
+        Assert.Equal(0x04, (int)Marshal.OffsetOf<ProcessMemoryHelper.PROCESS_MEMORY_COUNTERS_EX>(nameof(ProcessMemoryHelper.PROCESS_MEMORY_COUNTERS_EX.PageFaultCount)));
+        Assert.Equal(0x08, (int)Marshal.OffsetOf<ProcessMemoryHelper.PROCESS_MEMORY_COUNTERS_EX>(nameof(ProcessMemoryHelper.PROCESS_MEMORY_COUNTERS_EX.PeakWorkingSetSize)));
+        Assert.Equal(0x10, (int)Marshal.OffsetOf<ProcessMemoryHelper.PROCESS_MEMORY_COUNTERS_EX>(nameof(ProcessMemoryHelper.PROCESS_MEMORY_COUNTERS_EX.WorkingSetSize)));
+        Assert.Equal(0x38, (int)Marshal.OffsetOf<ProcessMemoryHelper.PROCESS_MEMORY_COUNTERS_EX>(nameof(ProcessMemoryHelper.PROCESS_MEMORY_COUNTERS_EX.PagefileUsage)));
+        Assert.Equal(0x40, (int)Marshal.OffsetOf<ProcessMemoryHelper.PROCESS_MEMORY_COUNTERS_EX>(nameof(ProcessMemoryHelper.PROCESS_MEMORY_COUNTERS_EX.PeakPagefileUsage)));
+        Assert.Equal(0x48, (int)Marshal.OffsetOf<ProcessMemoryHelper.PROCESS_MEMORY_COUNTERS_EX>(nameof(ProcessMemoryHelper.PROCESS_MEMORY_COUNTERS_EX.PrivateUsage)));
+    }
+
+    [Fact]
+    public void ProcessMemoryHelper_ReadsCurrentProcessPrivateUsageBytes()
+    {
+        using Process current = Process.GetCurrentProcess();
+        bool ok = ProcessMemoryHelper.TryGetPrivateUsageBytes(current.Handle, out ulong privateBytes);
+
+        Assert.True(ok);
+        Assert.True(privateBytes > 0, "Expected non-zero PrivateUsage for current test process.");
+
+        Assert.False(ProcessMemoryHelper.TryGetPrivateUsageBytes(0, out ulong invalidZero));
+        Assert.Equal(0UL, invalidZero);
+        Assert.False(ProcessMemoryHelper.TryGetPrivateUsageBytes(-1, out ulong invalidMinusOne));
+        Assert.Equal(0UL, invalidMinusOne);
     }
 
     [Fact]
@@ -164,6 +195,25 @@ public sealed class NativeStructLayoutTests
         Assert.DoesNotContain(profile.ManagedServices, s => s.Name.Equals("AGSService", StringComparison.OrdinalIgnoreCase));
         Assert.DoesNotContain(profile.ManagedServices, s => s.Name.Equals("AGMService", StringComparison.OrdinalIgnoreCase));
         Assert.Contains(profile.ManagedProcesses, p => p.ExecutableName == "CoreSync.exe" && p.RequireIoIdle);
+    }
+
+    [Fact]
+    public void AdobeProfileJson_WithUtf8BomPreamble_DeserializesCleanly()
+    {
+        string profilePath = Path.GetFullPath(
+            Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "..", "src", "DaemonSleeper.Service", "profiles", "adobe-cc.json"));
+
+        byte[] rawBytes = File.ReadAllBytes(profilePath);
+        byte[] bom = [0xEF, 0xBB, 0xBF];
+        byte[] bomPrefixed = new byte[bom.Length + rawBytes.Length];
+        bom.CopyTo(bomPrefixed, 0);
+        rawBytes.CopyTo(bomPrefixed, bom.Length);
+
+        SuiteProfile? profile = DaemonJsonContext.DeserializeUtf8(bomPrefixed, DaemonJsonContext.Default.SuiteProfile);
+
+        Assert.NotNull(profile);
+        Assert.Equal("adobe-cc", profile.Id);
+        Assert.Equal("Adobe Creative Cloud", profile.DisplayName);
     }
 
     [Fact]

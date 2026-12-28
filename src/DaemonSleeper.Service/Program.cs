@@ -3,6 +3,7 @@ using DaemonSleeper.Core.Native;
 using DaemonSleeper.Core.Safety;
 using DaemonSleeper.Core.State;
 using DaemonSleeper.Service;
+using DaemonSleeper.Service.Ipc;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
@@ -49,11 +50,15 @@ if (!consoleMode)
 
 builder.Logging.SetMinimumLevel(LogLevel.Information);
 builder.Services.AddSingleton(new SleeperOptions(DryRun: dryRun, ConsoleMode: consoleMode));
-builder.Services.AddSingleton(_ => new BaselineStore());
+builder.Services.AddSingleton(_ => new BaselineStore(enforcePrivilegedSecurity: true));
+builder.Services.AddSingleton(_ => new SettingsStore(enforcePrivilegedSecurity: true));
 builder.Services.AddSingleton<ServiceControlManager>();
 builder.Services.AddSingleton(_ => new IoGuard());
 builder.Services.AddSingleton<EtwProcessWatcher>();
-builder.Services.AddHostedService<SleeperWorker>();
+builder.Services.AddSingleton<SleeperWorker>();
+builder.Services.AddSingleton<ISleeperController>(sp => sp.GetRequiredService<SleeperWorker>());
+builder.Services.AddHostedService(sp => sp.GetRequiredService<SleeperWorker>());
+builder.Services.AddHostedService<IpcPipeServer>();
 
 using IHost host = builder.Build();
 await host.RunAsync().ConfigureAwait(false);
@@ -62,7 +67,7 @@ return 0;
 static async Task<int> RunRestoreAsync()
 {
     var scm = new ServiceControlManager();
-    var baselineStore = new BaselineStore();
+    var baselineStore = new BaselineStore(enforcePrivilegedSecurity: true);
 
     Console.WriteLine("DaemonSleeper 1-Click Restore");
     Console.WriteLine($"Baseline path: {baselineStore.FilePath}");

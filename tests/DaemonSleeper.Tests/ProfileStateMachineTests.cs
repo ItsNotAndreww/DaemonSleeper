@@ -211,4 +211,87 @@ public sealed class ProfileStateMachineTests
 
         Assert.Equal(ProfileState.Sleeping, sm.State);
     }
+
+    [Fact]
+    public void ReinitializeFromSnapshot_WithActiveTrigger_EntersAwakeAndBlocksSleepUntilTriggerStops()
+    {
+        var sm = new ProfileStateMachine("adobe-cc", hasIoGuardedProcesses: true, initialState: ProfileState.Sleeping);
+
+        // Simulate profile being re-enabled while Photoshop.exe (PID 4242) is already running.
+        ProfileState state = sm.ReinitializeFromSnapshot(
+            activeTriggerPids: [4242u],
+            hasActiveBackgroundDaemons: true,
+            now: T0);
+
+        Assert.Equal(ProfileState.Awake, state);
+        Assert.Equal(1, sm.ActiveTriggerCount);
+        Assert.Null(sm.CooldownEndsAt);
+
+        // Passing ticks while trigger stays open must never start cooldown or sleep.
+        Assert.Equal(ProfileState.Awake, sm.OnTick(T0.AddMinutes(5)).NewState);
+
+        // When that trigger later exits, cooldown begins normally.
+        StateTransitionResult stopped = sm.OnTriggerStopped(4242u, T0.AddMinutes(6));
+        Assert.Equal(ProfileState.Cooldown, stopped.NewState);
+        Assert.Equal(0, sm.ActiveTriggerCount);
+    }
+
+    [Fact]
+    public void ReinitializeFromSnapshot_WithNoTriggerAndActiveDaemons_EntersCooldown_ElseSleeping()
+    {
+        var sm = new ProfileStateMachine("adobe-cc", hasIoGuardedProcesses: true, initialState: ProfileState.LoopBroken);
+
+        ProfileState withDaemons = sm.ReinitializeFromSnapshot(
+            activeTriggerPids: [],
+            hasActiveBackgroundDaemons: true,
+            now: T0);
+        Assert.Equal(ProfileState.Cooldown, withDaemons);
+        Assert.Equal(T0.AddSeconds(60), sm.CooldownEndsAt);
+
+        ProfileState idle = sm.ReinitializeFromSnapshot(
+            activeTriggerPids: [],
+            hasActiveBackgroundDaemons: false,
+            now: T0.AddSeconds(5));
+        Assert.Equal(ProfileState.Sleeping, idle);
+        Assert.Null(sm.CooldownEndsAt);
+    }
+
+    [Fact]
+    public void ForceSyncDeferred_PassesToSleep_OrCancelsOnTriggerStart()
+    {
+        var sm = new ProfileStateMachine("adobe-cc", hasIoGuardedProcesses: true, initialState: ProfileState.Awake);
+
+        sm.ForceSyncDeferred();
+        Assert.Equal(ProfileState.SyncDeferred, sm.State);
+
+        StateTransitionResult passed = sm.OnIoGuardPassed(T0.AddSeconds(15));
+        Assert.Equal(ProfileState.Sleeping, passed.NewState);
+        Assert.Equal(ProfileAction.ExecuteSleep, passed.Action);
+
+        sm.ForceSyncDeferred();
+        StateTransitionResult cancelled = sm.OnTriggerStarted(777u, T0.AddSeconds(20));
+        Assert.Equal(ProfileState.Awake, cancelled.NewState);
+        Assert.Equal(ProfileAction.CancelIoGuard, cancelled.Action);
+    }
+
+    [Fact]
+    public void TryForceSleepTransitions_RefuseWhenActiveTriggerExists()
+    {
+        var sm = new ProfileStateMachine("adobe-cc", hasIoGuardedProcesses: true, initialState: ProfileState.Sleeping);
+        sm.OnTriggerStarted(4242u, T0);
+        Assert.Equal(ProfileState.Awake, sm.State);
+
+        Assert.False(sm.TryForceSyncDeferred());
+        Assert.False(sm.TryForceSleeping());
+        Assert.Equal(ProfileState.Awake, sm.State);
+
+        sm.OnTriggerStopped(4242u, T0.AddSeconds(5));
+        Assert.Equal(ProfileState.Cooldown, sm.State);
+
+        Assert.True(sm.TryForceSyncDeferred());
+        Assert.Equal(ProfileState.SyncDeferred, sm.State);
+
+        Assert.True(sm.TryForceSleeping());
+        Assert.Equal(ProfileState.Sleeping, sm.State);
+    }
 }
