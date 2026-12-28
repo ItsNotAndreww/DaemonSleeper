@@ -844,12 +844,13 @@ public sealed partial class SleeperWorker : BackgroundService, ISleeperControlle
                 if (result.PreviousState != result.NewState || result.Action != ProfileAction.None)
                 {
                     _logger.LogWarning(
-                        "Profile '{Id}' managed process '{Exe}' (PID {Pid}) respawned while Sleeping: {Prev} -> {Next} (Action={Action}).",
+                        "Profile '{Id}' managed process '{Exe}' (PID {Pid}) respawned while Sleeping: {Prev} -> {Next} ({Grace}s grace, Action={Action}).",
                         runtime.Profile.Id,
                         exeName,
                         pid,
                         result.PreviousState,
                         result.NewState,
+                        (int)runtime.StateMachine.RespawnGraceDuration.TotalSeconds,
                         result.Action);
                     HandleAction(runtime, result, _hostLifetime.ApplicationStopping);
                 }
@@ -857,7 +858,7 @@ public sealed partial class SleeperWorker : BackgroundService, ISleeperControlle
         }
     }
 
-    private void OnProcessStopped(uint pid, string exeName)
+    internal void OnProcessStopped(uint pid, string exeName)
     {
         _logger.LogTrace("ETW Stop: PID={Pid} Image={ExeName}", pid, exeName);
 
@@ -892,6 +893,7 @@ public sealed partial class SleeperWorker : BackgroundService, ISleeperControlle
         switch (transition.Action)
         {
             case ProfileAction.WakeServices:
+                runtime.CancelIoGuard();
                 runtime.CancelSleep();
                 CancellationTokenSource wakeCts = runtime.ResetWakeTokenSource(stoppingToken);
                 runtime.RunTracked(() => ExecuteWakeAsync(runtime, wakeCts, forceAwake: false));
@@ -912,8 +914,9 @@ public sealed partial class SleeperWorker : BackgroundService, ISleeperControlle
             case ProfileAction.EnterLoopBroken:
                 runtime.CancelAll();
                 _logger.LogError(
-                    "Profile '{Id}' entered LoopBroken state (>3 respawns in {Minutes} minutes). Automatic sleeping disabled until restart.",
+                    "Profile '{Id}' entered LoopBroken state ({Strikes} expired respawn cycles in {Minutes} minutes). Automatic sleeping disabled until restart.",
                     runtime.Profile.Id,
+                    ProfileStateMachine.DefaultMaxRespawnsInWindow,
                     runtime.StateMachine.LoopBreakerWindow.TotalMinutes);
                 break;
         }
@@ -1043,7 +1046,9 @@ public sealed partial class SleeperWorker : BackgroundService, ISleeperControlle
 
             foreach (ManagedServiceSpec svc in runtime.Profile.ManagedServices)
             {
-                if (ct.IsCancellationRequested || !runtime.IsEnabled || runtime.StateMachine.State != ProfileState.Awake)
+                bool canWake = runtime.StateMachine.State == ProfileState.Awake ||
+                               (runtime.StateMachine.State == ProfileState.LoopBroken && runtime.StateMachine.ActiveTriggerCount > 0);
+                if (ct.IsCancellationRequested || !runtime.IsEnabled || !canWake)
                 {
                     return (false, "Wake cancelled.");
                 }

@@ -20,7 +20,7 @@
   "managedServices": [
     {
       "name": "Autodesk Access Service Host",
-      "startOnWake": false
+      "startOnWake": true
     },
     {
       "name": "Autodesk Content Service",

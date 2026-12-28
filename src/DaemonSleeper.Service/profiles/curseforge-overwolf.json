@@ -3,7 +3,7 @@
   "displayName": "CurseForge / Overwolf",
   "defaultEnabled": false,
   "cooldownSeconds": 15,
-  "uiWarning": "Terminates lingering Overwolf and Chromium ad helpers after closing CurseForge; leave OFF if you rely on Outplayed auto-clipping or in-game overlays.",
+  "uiWarning": "Targets CurseForge sessions and stops lingering Overwolf helpers after CurseForge closes; leave OFF if you use standalone Overwolf Appstore, Outplayed, or overlays.",
   "detectServices": [
     "OverwolfUpdater"
   ],
@@ -17,7 +17,7 @@
   "managedServices": [
     {
       "name": "OverwolfUpdater",
-      "startOnWake": false
+      "startOnWake": true
     }
   ],
   "managedProcesses": [

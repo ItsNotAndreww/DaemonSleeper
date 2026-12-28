@@ -205,17 +205,63 @@ public sealed class Phase3EngineAndProfilesTests : IDisposable
         Assert.True(autodesk.ManagedProcesses[^1].RequireIoIdle);
         Assert.Equal(@"\Autodesk\", autodesk.ManagedProcesses[^1].PathContains);
 
-        // Rockstar: trigger Launcher.exe pathContains "\Rockstar Games\Launcher\"
+        // Rockstar: triggers Launcher.exe and LauncherPatcher.exe both pathContains "\Rockstar Games\Launcher\"
         SuiteProfile rockstar = Load("rockstar-launcher.json");
         Assert.True(rockstar.DefaultEnabled);
-        TriggerProcessSpec rockstarTrigger = Assert.Single(rockstar.TriggerProcesses);
-        Assert.Equal("Launcher.exe", rockstarTrigger.ExecutableName);
-        Assert.Equal(@"\Rockstar Games\Launcher\", rockstarTrigger.PathContains);
+        Assert.Equal(2, rockstar.TriggerProcesses.Count);
+        Assert.Contains(rockstar.TriggerProcesses, t =>
+            t.ExecutableName.Equals("Launcher.exe", StringComparison.OrdinalIgnoreCase) &&
+            t.PathContains == @"\Rockstar Games\Launcher\");
+        Assert.Contains(rockstar.TriggerProcesses, t =>
+            t.ExecutableName.Equals("LauncherPatcher.exe", StringComparison.OrdinalIgnoreCase) &&
+            t.PathContains == @"\Rockstar Games\Launcher\");
+        Assert.DoesNotContain(rockstar.ManagedProcesses, p =>
+            p.ExecutableName.Equals("LauncherPatcher.exe", StringComparison.OrdinalIgnoreCase));
 
-        // EA App: cooldown >= 60s
+        // EA App: cooldown >= 60s, EAUpdater.exe & Link2EA.exe in triggers (Link2EA.exe removed from managedProcesses)
         SuiteProfile ea = Load("ea-app.json");
         Assert.True(ea.DefaultEnabled);
         Assert.True(ea.CooldownSeconds >= 60);
+        Assert.Contains(ea.TriggerProcesses, t => t.ExecutableName.Equals("EAUpdater.exe", StringComparison.OrdinalIgnoreCase));
+        Assert.Contains(ea.TriggerProcesses, t => t.ExecutableName.Equals("Link2EA.exe", StringComparison.OrdinalIgnoreCase));
+        Assert.DoesNotContain(ea.ManagedProcesses, p => p.ExecutableName.Equals("Link2EA.exe", StringComparison.OrdinalIgnoreCase));
+
+        // Battle.net: Battle.net Launcher.exe in triggers
+        Assert.Contains(bnet.TriggerProcesses, t => t.ExecutableName.Equals("Battle.net Launcher.exe", StringComparison.OrdinalIgnoreCase));
+
+        // Ubisoft Connect: UbisoftConnectUpdater.exe in triggers
+        SuiteProfile ubisoft = Load("ubisoft-connect.json");
+        Assert.Contains(ubisoft.TriggerProcesses, t => t.ExecutableName.Equals("UbisoftConnectUpdater.exe", StringComparison.OrdinalIgnoreCase));
+
+        // CurseForge / Overwolf: keeps CurseForge.exe trigger and clarifies standalone Overwolf Appstore / Outplayed / overlays in uiWarning
+        Assert.Contains(curseforge.TriggerProcesses, t => t.ExecutableName.Equals("CurseForge.exe", StringComparison.OrdinalIgnoreCase));
+        Assert.Contains("CurseForge", curseforge.UiWarning!, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("Overwolf Appstore", curseforge.UiWarning!, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("Outplayed", curseforge.UiWarning!, StringComparison.OrdinalIgnoreCase);
+
+        // Regression: all 12 required companion services across the 9 profiles have startOnWake == true
+        var expectedStartOnWake = new (string File, string Service)[]
+        {
+            ("ea-app.json", "EABackgroundService"),
+            ("rockstar-launcher.json", "Rockstar Service"),
+            ("ubisoft-connect.json", "UpcElevationService"),
+            ("curseforge-overwolf.json", "OverwolfUpdater"),
+            ("epic-games.json", "EpicOnlineServices"),
+            ("gog-galaxy.json", "GalaxyClientService"),
+            ("gog-galaxy.json", "GalaxyCommunication"),
+            ("battle-net.json", "battlenet_helpersvc"),
+            ("adobe-cc.json", "AdobeUpdateService"),
+            ("adobe-cc.json", "AdobeARMservice"),
+            ("autodesk-suite.json", "Autodesk Access Service Host"),
+            ("autodesk-suite.json", "Autodesk Content Service")
+        };
+
+        foreach ((string file, string serviceName) in expectedStartOnWake)
+        {
+            SuiteProfile p = Load(file);
+            ManagedServiceSpec svc = Assert.Single(p.ManagedServices, s => s.Name.Equals(serviceName, StringComparison.OrdinalIgnoreCase));
+            Assert.True(svc.StartOnWake, $"Expected StartOnWake=true on '{serviceName}' in '{file}'.");
+        }
     }
 
     [Fact]
@@ -1258,6 +1304,226 @@ public sealed class Phase3EngineAndProfilesTests : IDisposable
         await worker.DrainProfilesAsync(cancelFirst: true, TimeSpan.FromSeconds(3));
     }
 
+    [Fact]
+    public async Task SleeperWorker_RespawnGraceWindow_ProtectsLaunchingAppAndWakesServices()
+    {
+        string profilesDir = Path.Combine(_tempDir, "profiles_grace");
+        Directory.CreateDirectory(profilesDir);
+
+        File.WriteAllText(
+            Path.Combine(profilesDir, "launch-app.json"),
+            """
+            {
+              "id": "launch-app",
+              "displayName": "Launch App",
+              "defaultEnabled": true,
+              "cooldownSeconds": 60,
+              "uiWarning": "Test profile.",
+              "detectServices": ["LaunchSvc"],
+              "detectPaths": [],
+              "triggerProcesses": ["MainApp.exe"],
+              "managedServices": [{ "name": "LaunchSvc", "startOnWake": true }],
+              "managedProcesses": [{ "executableName": "HelperBoot.exe", "requireIoIdle": false }]
+            }
+            """);
+
+        var events = new List<string>();
+        var fakeScm = new FakeServiceControlManager(events);
+        fakeScm.Services["LaunchSvc"] = new ServiceConfigInfo(
+            ServiceOperationStatus.Success,
+            ServiceStartMode.Manual,
+            DelayedAutostart: false,
+            CurrentState: ServiceControlManager.ServiceStopped);
+
+        var runningProcesses = new Dictionary<uint, string>();
+        var baselineStore = new BaselineStore(_baselinePath);
+        var settingsStore = new SettingsStore(Path.Combine(_tempDir, "settings_grace.json"));
+        using var etw = new EtwProcessWatcher();
+        using var lifetime = new FakeHostApplicationLifetime();
+
+        using var worker = new SleeperWorker(
+            new SleeperOptions(DryRun: false, ConsoleMode: true, ProfilesDirectory: profilesDir),
+            baselineStore,
+            settingsStore,
+            fakeScm,
+            new IoGuard(),
+            etw,
+            lifetime,
+            Microsoft.Extensions.Logging.Abstractions.NullLogger<SleeperWorker>.Instance,
+            getRunningProcesses: () => new Dictionary<uint, string>(runningProcesses),
+            terminateProcess: (pid, exe, _) =>
+            {
+                events.Add($"KILL:{exe}:{pid}");
+                return new ProcessTerminationOutcome(Terminated: true, FreedBytes: 1024);
+            });
+
+        worker.LoadProfiles();
+        worker.InitializeProfilesFromSnapshot(runningProcesses);
+        Assert.Equal("Sleeping", Assert.Single(worker.GetStatusSnapshot().Profiles).State);
+
+        // Helper boots while Sleeping -> enters 15s grace (NOT immediate kill).
+        runningProcesses[801] = "HelperBoot.exe";
+        worker.OnProcessStarted(801, "HelperBoot.exe");
+        await worker.DrainProfilesAsync(cancelFirst: false, TimeSpan.FromSeconds(3));
+
+        ProfileStatusDto inGrace = Assert.Single(worker.GetStatusSnapshot().Profiles);
+        Assert.Equal("Cooldown", inGrace.State);
+        Assert.InRange(inGrace.CooldownRemainingSeconds, 1, 15);
+        Assert.DoesNotContain(events, e => e.StartsWith("KILL:", StringComparison.Ordinal));
+
+        // Main trigger starts during grace -> cancels grace, transitions to Awake, wakes LaunchSvc!
+        runningProcesses[802] = "MainApp.exe";
+        worker.OnProcessStarted(802, "MainApp.exe");
+        await worker.DrainProfilesAsync(cancelFirst: false, TimeSpan.FromSeconds(3));
+
+        Assert.Equal("Awake", Assert.Single(worker.GetStatusSnapshot().Profiles).State);
+        Assert.Contains("START:LaunchSvc", events);
+        Assert.DoesNotContain(events, e => e.StartsWith("KILL:", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task SleeperWorker_WakeOnActivation_StartsManualServicesFromCooldownSyncDeferredLoopBrokenAndAwake_NeverStartsDisabled()
+    {
+        string profilesDir = Path.Combine(_tempDir, "profiles_wake");
+        Directory.CreateDirectory(profilesDir);
+
+        File.WriteAllText(
+            Path.Combine(profilesDir, "wake-app.json"),
+            """
+            {
+              "id": "wake-app",
+              "displayName": "Wake App",
+              "defaultEnabled": true,
+              "cooldownSeconds": 60,
+              "uiWarning": "Test profile.",
+              "detectServices": ["CompanionSvc"],
+              "detectPaths": [],
+              "triggerProcesses": ["WakeMain.exe"],
+              "managedServices": [
+                { "name": "CompanionSvc", "startOnWake": true },
+                { "name": "UserDisabledSvc", "startOnWake": true },
+                { "name": "BaselineDisabledSvc", "startOnWake": true }
+              ],
+              "managedProcesses": [
+                { "executableName": "WakeSync.exe", "requireIoIdle": true }
+              ]
+            }
+            """);
+
+        var events = new List<string>();
+        var fakeScm = new FakeServiceControlManager(events);
+        fakeScm.Services["CompanionSvc"] = new ServiceConfigInfo(
+            ServiceOperationStatus.Success,
+            ServiceStartMode.Manual,
+            DelayedAutostart: false,
+            CurrentState: ServiceControlManager.ServiceStopped);
+        fakeScm.Services["UserDisabledSvc"] = new ServiceConfigInfo(
+            ServiceOperationStatus.Success,
+            ServiceStartMode.Disabled,
+            DelayedAutostart: false,
+            CurrentState: ServiceControlManager.ServiceStopped);
+        fakeScm.Services["BaselineDisabledSvc"] = new ServiceConfigInfo(
+            ServiceOperationStatus.Success,
+            ServiceStartMode.Manual,
+            DelayedAutostart: false,
+            CurrentState: ServiceControlManager.ServiceStopped);
+
+        var baselineStore = new BaselineStore(_baselinePath);
+        baselineStore.RecordIfAbsent("BaselineDisabledSvc", ServiceStartMode.Disabled, originalDelayedAutostart: false);
+        var settingsStore = new SettingsStore(Path.Combine(_tempDir, "settings_wake.json"));
+        using var etw = new EtwProcessWatcher();
+        using var lifetime = new FakeHostApplicationLifetime();
+
+        var runningProcesses = new Dictionary<uint, string>
+        {
+            [901] = "WakeSync.exe"
+        };
+
+        ulong ioBytes = 0;
+        var ioGuard = new IoGuard(
+            timeProvider: TimeProvider.System,
+            sampleWindow: TimeSpan.FromMilliseconds(200),
+            hardDeferralCap: TimeSpan.FromSeconds(5),
+            sampler: _ =>
+            {
+                ioBytes += 500_000;
+                return new IoReadSample(Exists: true, AccessDenied: false, TotalTransferBytes: ioBytes);
+            });
+
+        using var worker = new SleeperWorker(
+            new SleeperOptions(DryRun: false, ConsoleMode: true, ProfilesDirectory: profilesDir),
+            baselineStore,
+            settingsStore,
+            fakeScm,
+            ioGuard,
+            etw,
+            lifetime,
+            Microsoft.Extensions.Logging.Abstractions.NullLogger<SleeperWorker>.Instance,
+            getRunningProcesses: () => new Dictionary<uint, string>(runningProcesses),
+            terminateProcess: (_, _, _) => new ProcessTerminationOutcome(Terminated: true, FreedBytes: 0));
+
+        worker.LoadProfiles();
+        worker.InitializeProfilesFromSnapshot(runningProcesses);
+
+        // 1. Trigger starts from Cooldown -> wakes CompanionSvc, skips both Disabled services.
+        Assert.Equal("Cooldown", Assert.Single(worker.GetStatusSnapshot().Profiles).State);
+        worker.OnProcessStarted(1001, "WakeMain.exe");
+        await worker.DrainProfilesAsync(cancelFirst: false, TimeSpan.FromSeconds(3));
+        Assert.Equal(["START:CompanionSvc"], events);
+        events.Clear();
+
+        // 2. Enter SyncDeferred via ManualSleep, then trigger starts -> cancels IoGuard AND wakes CompanionSvc.
+        worker.OnProcessStopped(1001, "WakeMain.exe");
+        IpcResponse syncDeferredResp = await worker.ManualSleepAsync("wake-app", CancellationToken.None);
+        Assert.True(syncDeferredResp.Ok);
+        Assert.Equal("SyncDeferred", Assert.Single(syncDeferredResp.Status!.Profiles).State);
+
+        worker.OnProcessStarted(1002, "WakeMain.exe");
+        await worker.DrainProfilesAsync(cancelFirst: false, TimeSpan.FromSeconds(3));
+        Assert.Equal("Awake", Assert.Single(worker.GetStatusSnapshot().Profiles).State);
+        Assert.Equal(["START:CompanionSvc"], events);
+        events.Clear();
+
+        // 3. ManualWake sets Awake with 0 active triggers; subsequent trigger start (0 -> 1) wakes CompanionSvc idempotently.
+        worker.OnProcessStopped(1002, "WakeMain.exe");
+        await worker.ManualWakeAsync("wake-app", CancellationToken.None);
+        events.Clear();
+        fakeScm.StartOverride["CompanionSvc"] = new ServiceOperationResult(ServiceOperationStatus.AlreadyInDesiredState);
+
+        worker.OnProcessStarted(1003, "WakeMain.exe");
+        await worker.DrainProfilesAsync(cancelFirst: false, TimeSpan.FromSeconds(3));
+        Assert.Equal(["START:CompanionSvc"], events);
+        events.Clear();
+
+        // 4. LoopBroken (0 -> 1 trigger start) -> stays LoopBroken AND wakes CompanionSvc!
+        worker.OnProcessStopped(1003, "WakeMain.exe");
+        runningProcesses.Clear();
+        IpcResponse sleepNow = await worker.ManualSleepAsync("wake-app", CancellationToken.None);
+        Assert.True(sleepNow.Ok);
+        events.Clear();
+
+        DateTimeOffset tickNow = DateTimeOffset.UtcNow;
+        for (int i = 0; i < 3; i++)
+        {
+            worker.OnProcessStarted((uint)(2000 + i), "WakeSync.exe");
+            tickNow = tickNow.AddSeconds(20);
+            worker.TickProfiles(tickNow, CancellationToken.None);
+            if (i < 2)
+            {
+                // IoGuard passes immediately since runningProcesses is empty.
+                await worker.DrainProfilesAsync(cancelFirst: false, TimeSpan.FromSeconds(3));
+            }
+        }
+
+        Assert.Equal("LoopBroken", Assert.Single(worker.GetStatusSnapshot().Profiles).State);
+        events.Clear();
+
+        worker.OnProcessStarted(1004, "WakeMain.exe");
+        await worker.DrainProfilesAsync(cancelFirst: false, TimeSpan.FromSeconds(3));
+        Assert.Equal("LoopBroken", Assert.Single(worker.GetStatusSnapshot().Profiles).State);
+        Assert.Equal(["START:CompanionSvc"], events);
+    }
+
     private sealed class FakeHostApplicationLifetime : Microsoft.Extensions.Hosting.IHostApplicationLifetime, IDisposable
     {
         private readonly CancellationTokenSource _stopping = new();
@@ -1272,6 +1538,7 @@ public sealed class Phase3EngineAndProfilesTests : IDisposable
     {
         public Dictionary<string, ServiceConfigInfo> Services { get; } = new(StringComparer.OrdinalIgnoreCase);
         public Dictionary<string, ServiceOperationResult> StopOverride { get; } = new(StringComparer.OrdinalIgnoreCase);
+        public Dictionary<string, ServiceOperationResult> StartOverride { get; } = new(StringComparer.OrdinalIgnoreCase);
 
         public ServiceConfigInfo QueryServiceConfig(string serviceName)
         {
@@ -1320,6 +1587,11 @@ public sealed class Phase3EngineAndProfilesTests : IDisposable
         {
             ImmutableDenyList.ThrowIfDenied(serviceName);
             events.Add($"START:{serviceName}");
+            if (StartOverride.TryGetValue(serviceName, out ServiceOperationResult custom))
+            {
+                return Task.FromResult(custom);
+            }
+
             return Task.FromResult(new ServiceOperationResult(ServiceOperationStatus.Success));
         }
     }

@@ -12,7 +12,8 @@
     "%ProgramData%\\Battle.net\\Agent"
   ],
   "triggerProcesses": [
-    "Battle.net.exe"
+    "Battle.net.exe",
+    "Battle.net Launcher.exe"
   ],
   "managedServices": [
     {

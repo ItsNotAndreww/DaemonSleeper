@@ -223,7 +223,7 @@ public sealed class NativeStructLayoutTests
         Assert.Equal(13, profile.TriggerProcesses.Count);
         Assert.Equal(2, profile.ManagedServices.Count);
         Assert.Contains(profile.ManagedServices, s => s.Name == "AdobeUpdateService" && s.StartOnWake);
-        Assert.Contains(profile.ManagedServices, s => s.Name == "AdobeARMservice" && !s.StartOnWake);
+        Assert.Contains(profile.ManagedServices, s => s.Name == "AdobeARMservice" && s.StartOnWake);
         Assert.DoesNotContain(profile.ManagedServices, s => s.Name.Equals("AGSService", StringComparison.OrdinalIgnoreCase));
         Assert.DoesNotContain(profile.ManagedServices, s => s.Name.Equals("AGMService", StringComparison.OrdinalIgnoreCase));
         Assert.Contains(profile.ManagedProcesses, p => p.ExecutableName == "CoreSync.exe" && p.RequireIoIdle);

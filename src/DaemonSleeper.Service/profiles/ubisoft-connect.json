@@ -14,7 +14,8 @@
   "triggerProcesses": [
     "UbisoftConnect.exe",
     "upc.exe",
-    "UbisoftGameLauncher.exe"
+    "UbisoftGameLauncher.exe",
+    "UbisoftConnectUpdater.exe"
   ],
   "managedServices": [
     {

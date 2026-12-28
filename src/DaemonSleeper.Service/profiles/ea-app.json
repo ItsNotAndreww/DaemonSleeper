@@ -12,7 +12,9 @@
   ],
   "triggerProcesses": [
     "EADesktop.exe",
-    "EALauncher.exe"
+    "EALauncher.exe",
+    "EAUpdater.exe",
+    "Link2EA.exe"
   ],
   "managedServices": [
     {
@@ -27,10 +29,6 @@
     },
     {
       "executableName": "EAConnect_microsoft.exe",
-      "requireIoIdle": false
-    },
-    {
-      "executableName": "Link2EA.exe",
       "requireIoIdle": false
     }
   ]

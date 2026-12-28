@@ -14,6 +14,10 @@
     {
       "executableName": "Launcher.exe",
       "pathContains": "\\Rockstar Games\\Launcher\\"
+    },
+    {
+      "executableName": "LauncherPatcher.exe",
+      "pathContains": "\\Rockstar Games\\Launcher\\"
     }
   ],
   "managedServices": [
@@ -25,10 +29,6 @@
   "managedProcesses": [
     {
       "executableName": "SocialClubHelper.exe",
-      "requireIoIdle": true
-    },
-    {
-      "executableName": "LauncherPatcher.exe",
       "requireIoIdle": true
     }
   ]

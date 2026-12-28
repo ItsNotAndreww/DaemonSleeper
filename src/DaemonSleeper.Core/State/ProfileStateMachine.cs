@@ -28,6 +28,7 @@ public readonly record struct StateTransitionResult(
 public sealed class ProfileStateMachine
 {
     public static readonly TimeSpan DefaultCooldown = TimeSpan.FromSeconds(60);
+    public static readonly TimeSpan DefaultRespawnGrace = TimeSpan.FromSeconds(15);
     public static readonly TimeSpan DefaultLoopBreakerWindow = TimeSpan.FromMinutes(10);
     public const int DefaultMaxRespawnsInWindow = 3;
 
@@ -38,6 +39,7 @@ public sealed class ProfileStateMachine
     private readonly int _maxRespawnsInWindow;
     private ProfileState _state;
     private DateTimeOffset? _cooldownEndsAt;
+    private bool _isRespawnGrace;
     private ulong _ramSavedBytes;
 
     public ProfileStateMachine(
@@ -66,6 +68,7 @@ public sealed class ProfileStateMachine
 
         ProfileId = profileId;
         CooldownDuration = cooldownDuration ?? DefaultCooldown;
+        RespawnGraceDuration = CooldownDuration < DefaultRespawnGrace ? CooldownDuration : DefaultRespawnGrace;
         LoopBreakerWindow = loopBreakerWindow ?? DefaultLoopBreakerWindow;
         _hasIoGuardedProcesses = hasIoGuardedProcesses;
         _maxRespawnsInWindow = maxRespawnsInWindow;
@@ -74,6 +77,7 @@ public sealed class ProfileStateMachine
 
     public string ProfileId { get; }
     public TimeSpan CooldownDuration { get; }
+    public TimeSpan RespawnGraceDuration { get; }
     public TimeSpan LoopBreakerWindow { get; }
 
     public ProfileState State
@@ -144,6 +148,7 @@ public sealed class ProfileStateMachine
             if (_state == ProfileState.Sleeping && _activeTriggerPids.Count == 0)
             {
                 _ramSavedBytes = 0;
+                _isRespawnGrace = false;
                 _cooldownEndsAt = now + CooldownDuration;
                 _state = ProfileState.Cooldown;
                 return new StateTransitionResult(previous, _state, ProfileAction.None);
@@ -157,34 +162,33 @@ public sealed class ProfileStateMachine
     {
         lock (_gate)
         {
+            bool becameActive = _activeTriggerPids.Count == 0;
             _activeTriggerPids.Add(pid);
             ProfileState previous = _state;
+            _ramSavedBytes = 0;
+            _cooldownEndsAt = null;
+            _isRespawnGrace = false;
 
             switch (_state)
             {
                 case ProfileState.Sleeping:
-                case ProfileState.SyncDeferredTimeout:
-                    _ramSavedBytes = 0;
-                    _cooldownEndsAt = null;
-                    _state = ProfileState.Awake;
-                    return new StateTransitionResult(previous, _state, ProfileAction.WakeServices);
-
                 case ProfileState.Cooldown:
-                    _ramSavedBytes = 0;
-                    _cooldownEndsAt = null;
-                    _state = ProfileState.Awake;
-                    return new StateTransitionResult(previous, _state, ProfileAction.None);
-
                 case ProfileState.SyncDeferred:
-                    _ramSavedBytes = 0;
-                    _cooldownEndsAt = null;
+                case ProfileState.SyncDeferredTimeout:
                     _state = ProfileState.Awake;
-                    return new StateTransitionResult(previous, _state, ProfileAction.CancelIoGuard);
+                    return new StateTransitionResult(
+                        previous,
+                        _state,
+                        becameActive ? ProfileAction.WakeServices : ProfileAction.None);
 
                 case ProfileState.Awake:
                 case ProfileState.LoopBroken:
+                    return new StateTransitionResult(
+                        previous,
+                        _state,
+                        becameActive ? ProfileAction.WakeServices : ProfileAction.None);
+
                 default:
-                    _ramSavedBytes = 0;
                     return new StateTransitionResult(previous, _state, ProfileAction.None);
             }
         }
@@ -203,6 +207,7 @@ public sealed class ProfileStateMachine
             if (_activeTriggerPids.Count == 0 && _state == ProfileState.Awake)
             {
                 _ramSavedBytes = 0;
+                _isRespawnGrace = false;
                 _cooldownEndsAt = now + CooldownDuration;
                 _state = ProfileState.Cooldown;
                 return new StateTransitionResult(previous, _state, ProfileAction.None);
@@ -222,8 +227,26 @@ public sealed class ProfileStateMachine
                 return new StateTransitionResult(previous, _state, ProfileAction.None);
             }
 
+            bool wasRespawnGrace = _isRespawnGrace;
+            _isRespawnGrace = false;
             _cooldownEndsAt = null;
             _ramSavedBytes = 0;
+
+            if (wasRespawnGrace)
+            {
+                while (_respawnTimestamps.Count > 0 && (now - _respawnTimestamps.Peek()) > LoopBreakerWindow)
+                {
+                    _respawnTimestamps.Dequeue();
+                }
+
+                _respawnTimestamps.Enqueue(now);
+                if (_respawnTimestamps.Count >= _maxRespawnsInWindow)
+                {
+                    _state = ProfileState.LoopBroken;
+                    return new StateTransitionResult(previous, _state, ProfileAction.EnterLoopBroken);
+                }
+            }
+
             if (_hasIoGuardedProcesses)
             {
                 _state = ProfileState.SyncDeferred;
@@ -278,21 +301,8 @@ public sealed class ProfileStateMachine
             }
 
             _ramSavedBytes = 0;
-
-            while (_respawnTimestamps.Count > 0 && (now - _respawnTimestamps.Peek()) > LoopBreakerWindow)
-            {
-                _respawnTimestamps.Dequeue();
-            }
-
-            _respawnTimestamps.Enqueue(now);
-            if (_respawnTimestamps.Count > _maxRespawnsInWindow)
-            {
-                _cooldownEndsAt = null;
-                _state = ProfileState.LoopBroken;
-                return new StateTransitionResult(previous, _state, ProfileAction.EnterLoopBroken);
-            }
-
-            _cooldownEndsAt = now + CooldownDuration;
+            _isRespawnGrace = true;
+            _cooldownEndsAt = now + RespawnGraceDuration;
             _state = ProfileState.Cooldown;
             return new StateTransitionResult(previous, _state, ProfileAction.None);
         }
@@ -305,6 +315,7 @@ public sealed class ProfileStateMachine
             _activeTriggerPids.Clear();
             _respawnTimestamps.Clear();
             _cooldownEndsAt = null;
+            _isRespawnGrace = false;
             _ramSavedBytes = 0;
             _state = state;
         }
@@ -322,6 +333,7 @@ public sealed class ProfileStateMachine
             _activeTriggerPids.Clear();
             _respawnTimestamps.Clear();
             _cooldownEndsAt = null;
+            _isRespawnGrace = false;
             _ramSavedBytes = 0;
 
             foreach (uint pid in activeTriggerPids)
@@ -352,6 +364,7 @@ public sealed class ProfileStateMachine
         lock (_gate)
         {
             _cooldownEndsAt = null;
+            _isRespawnGrace = false;
             _respawnTimestamps.Clear();
             _ramSavedBytes = 0;
             _state = ProfileState.Awake;
@@ -363,6 +376,7 @@ public sealed class ProfileStateMachine
         lock (_gate)
         {
             _cooldownEndsAt = null;
+            _isRespawnGrace = false;
             _ramSavedBytes = 0;
             _state = ProfileState.SyncDeferred;
         }
@@ -378,6 +392,7 @@ public sealed class ProfileStateMachine
             }
 
             _cooldownEndsAt = null;
+            _isRespawnGrace = false;
             _respawnTimestamps.Clear();
             _ramSavedBytes = 0;
             _state = ProfileState.SyncDeferred;
@@ -390,6 +405,7 @@ public sealed class ProfileStateMachine
         lock (_gate)
         {
             _cooldownEndsAt = null;
+            _isRespawnGrace = false;
             _ramSavedBytes = 0;
             _state = ProfileState.Sleeping;
         }
@@ -405,6 +421,7 @@ public sealed class ProfileStateMachine
             }
 
             _cooldownEndsAt = null;
+            _isRespawnGrace = false;
             _respawnTimestamps.Clear();
             _ramSavedBytes = 0;
             _state = ProfileState.Sleeping;
