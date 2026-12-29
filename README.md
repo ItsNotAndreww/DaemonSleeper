@@ -9,9 +9,11 @@ DaemonSleeper puts idle background services and helper processes for heavy deskt
 
 `C# / .NET 10 | 100% user-mode (zero kernel drivers) | Zero telemetry | MIT licensed`
 
-[Download v1.0.0](https://github.com/ItsNotAndreww/DaemonSleeper/releases/latest) | [Supported Profiles](#supported-profiles-v10) | [Safety & Anti-Cheat](#safety-and-anti-cheat-compatibility) | [SmartScreen Note](#unsigned-binaries-and-smartscreen)
+[Download Latest](https://github.com/ItsNotAndreww/DaemonSleeper/releases/latest) | [Supported Profiles](#supported-profiles-v1.0) | [Safety & Anti-Cheat](#safety-and-anti-cheat-compatibility) | [SmartScreen Note](#unsigned-binaries-and-smartscreen)
 
-<!-- TODO: assets/before-after.gif -->
+![DaemonSleeper sleeping Overwolf and freeing 278 MB Private Working Set](assets/before-after.gif)
+
+*Live capture on Windows 10 x64: closing Overwolf to tray triggers the 15s cooldown (sped up 4x) and frees 278.1 MB Private Working Set automatically, matching Windows Task Manager.*
 
 ## Why This Exists
 
@@ -24,9 +26,11 @@ Closing Adobe Creative Cloud, Overwolf/CurseForge, or modern game launchers stil
 
 ## Supported Profiles (v1.0)
 
-All 8 shipped JSON profiles in `src/DaemonSleeper.Service/profiles/` (copied to `profiles/` in release builds) are verified end-to-end on Windows 10 x64. Uninstalled apps stay hidden in the status window and are skipped by auto-sleep so they never touch unrelated processes or inflate saved memory totals.
+All 8 shipped JSON profiles in `src/DaemonSleeper.Service/profiles/` (copied to `profiles/` in release builds) are verified end-to-end on Windows 10 x64. Uninstalled apps are separated into a Not Installed section and skipped by auto-sleep so they never touch unrelated processes or inflate saved memory totals.
 
-Memory savings are measured strictly as real **Private Working Set** (`PrivateWorkingSetSize`), matching Windows Task Manager 1:1. For example, CurseForge / Overwolf frees ~302 MB Private Working Set 15s after closing to tray.
+Memory savings are measured strictly as real **Private Working Set** (`PrivateWorkingSetSize`), matching Windows Task Manager 1:1. For example, CurseForge / Overwolf frees ~280-315 MB Private Working Set 15s after closing to tray.
+
+
 
 | Profile | Default | Triggers | Managed Services & Helpers | Notes |
 | --- | --- | --- | --- | --- |
