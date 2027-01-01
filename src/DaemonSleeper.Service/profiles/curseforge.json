@@ -1,0 +1,22 @@
+{
+  "id": "curseforge",
+  "displayName": "CurseForge",
+  "defaultEnabled": true,
+  "cooldownSeconds": 15,
+  "uiWarning": "Sleeps standalone CurseForge background Electron processes 15s after closing to tray; pauses background mod updates until reopened.",
+  "detectServices": [],
+  "detectPaths": [
+    "%LocalAppData%\\Programs\\CurseForge Windows"
+  ],
+  "triggerProcesses": [],
+  "windowTriggerProcesses": [
+    "CurseForge.exe"
+  ],
+  "managedServices": [],
+  "managedProcesses": [
+    {
+      "executableName": "CurseForge.exe",
+      "requireIoIdle": true
+    }
+  ]
+}

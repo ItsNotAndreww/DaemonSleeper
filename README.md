@@ -9,7 +9,7 @@ DaemonSleeper puts idle background services and helper processes for heavy deskt
 
 `C# / .NET 10 | 100% user-mode (zero kernel drivers) | Zero telemetry | MIT licensed`
 
-[Download Latest](https://github.com/ItsNotAndreww/DaemonSleeper/releases/latest) | [Supported Profiles](#supported-profiles-v1.0) | [Safety & Anti-Cheat](#safety-and-anti-cheat-compatibility) | [SmartScreen Note](#unsigned-binaries-and-smartscreen)
+[Download Latest](https://github.com/ItsNotAndreww/DaemonSleeper/releases/latest) | [Supported Profiles](#supported-profiles-v10) | [Safety & Anti-Cheat](#safety-and-anti-cheat-compatibility) | [SmartScreen Note](#unsigned-binaries-and-smartscreen)
 
 ![DaemonSleeper sleeping Overwolf and freeing 278 MB Private Working Set](assets/before-after.gif)
 
@@ -26,9 +26,9 @@ Closing Adobe Creative Cloud, Overwolf/CurseForge, or modern game launchers stil
 
 ## Supported Profiles (v1.0)
 
-All 8 shipped JSON profiles in `src/DaemonSleeper.Service/profiles/` (copied to `profiles/` in release builds) are verified end-to-end on Windows 10 x64. Uninstalled apps are separated into a Not Installed section and skipped by auto-sleep so they never touch unrelated processes or inflate saved memory totals.
+All 9 shipped JSON profiles in `src/DaemonSleeper.Service/profiles/` (copied to `profiles/` in release builds) are verified end-to-end on Windows 10 x64. Uninstalled apps are separated into a Not Installed section and skipped by auto-sleep so they never touch unrelated processes or inflate saved memory totals.
 
-Memory savings are measured strictly as real **Private Working Set** (`PrivateWorkingSetSize`), matching Windows Task Manager 1:1. For example, CurseForge / Overwolf frees ~280-315 MB Private Working Set 15s after closing to tray.
+Memory savings are measured strictly as real **Private Working Set** (`PrivateWorkingSetSize`), matching Windows Task Manager 1:1. For example, Overwolf / Outplayed frees ~280-315 MB Private Working Set 15s after closing to tray.
 
 
 
@@ -36,14 +36,15 @@ Memory savings are measured strictly as real **Private Working Set** (`PrivateWo
 | --- | --- | --- | --- | --- |
 | **Adobe Creative Cloud** (`adobe-cc`) | ON | `Photoshop.exe`, `Illustrator.exe`, `Adobe Premiere Pro.exe`, `AfterFX.exe`, `InDesign.exe`, `Lightroom.exe`, `LightroomCC.exe`, `Acrobat.exe`, `AcroRd32.exe`, `Adobe Media Encoder.exe`, `Adobe Audition.exe`, `Bridge.exe` (plus visible `Creative Cloud.exe` window) | `AdobeUpdateService`, `AdobeARMservice`, plus 16 helpers (`Creative Cloud.exe`, `CoreSync.exe`, `CCLibrary.exe`, path-filtered `node.exe`, etc.) | Pauses cloud sync and font updates after closing to tray until reopened. Genuine Service (`AGSService`/`AGMService`) is never touched. |
 | **Battle.net** (`battle-net`) | ON | `Battle.net.exe`, `Battle.net Launcher.exe` | `battlenet_helpersvc`, path-filtered `Agent.exe` and `AgentHelper.exe`, `Battle.net Helper.exe` | Stops Battle.net Update Agent after patching finishes. Call of Duty RICOCHET anti-cheat is never touched. |
-| **CurseForge / Overwolf** (`curseforge-overwolf`) | **OFF** | Visible `CurseForge.exe`, `Overwolf.exe`, or `OverwolfBrowser.exe` windows | `OverwolfUpdater`, `Overwolf.exe`, `OverwolfBrowser.exe`, `OverwolfHelper.exe`, `OverwolfHelper64.exe`, `OverwolfLauncher.exe` | Default OFF. Stays active while any Overwolf or CurseForge window is open and sleeps 15s after closing to tray; leave OFF only if you rely on headless Outplayed auto-clipping or in-game overlays. |
+| **CurseForge** (`curseforge`) | ON | Visible `CurseForge.exe` window | `CurseForge.exe` (standalone Electron processes, I/O-guarded) | Sleeps standalone CurseForge background Electron processes 15s after closing to tray; pauses background mod updates until reopened. |
 | **EA App** (`ea-app`) | ON | `EADesktop.exe`, `EALauncher.exe`, `EAUpdater.exe`, `Link2EA.exe` | `EABackgroundService`, `EALocalHostSvc.exe`, `EAConnect_microsoft.exe` | Stops `EABackgroundService` after cloud saves settle. EA Javelin anti-cheat is never touched. |
 | **Epic Games Launcher** (`epic-games`) | ON | `EpicGamesLauncher.exe` | `EpicOnlineServices`, `EpicWebHelper.exe` | Keeps `EpicOnlineServices` set to `Manual` so cross-play titles can still launch it on demand. |
 | **GOG Galaxy** (`gog-galaxy`) | ON | `GalaxyClient.exe` | `GalaxyClientService`, `GalaxyCommunication`, `GalaxyClient Helper.exe` | Stops Galaxy services and Chromium helpers once cloud save syncs complete. |
+| **Overwolf / Outplayed** (`overwolf`) | **OFF** | Visible `Overwolf.exe` or `OverwolfBrowser.exe` windows | `OverwolfUpdater`, `Overwolf.exe`, `OverwolfBrowser.exe`, `OverwolfHelper.exe`, `OverwolfHelper64.exe`, `OverwolfLauncher.exe` | Default OFF. Stays active while any Overwolf window is open and sleeps 15s after closing to tray; leave OFF if you rely on headless Outplayed auto-clipping or in-game overlays. |
 | **Rockstar Games Launcher** (`rockstar-launcher`) | ON | Path-filtered `Launcher.exe` and `LauncherPatcher.exe` (`\Rockstar Games\Launcher\`) | `Rockstar Service`, `SocialClubHelper.exe` | Stops Rockstar background helpers after exit. BattlEye and Windows WebView2 are never touched. |
 | **Ubisoft Connect** (`ubisoft-connect`) | ON | `UbisoftConnect.exe`, `upc.exe`, `UbisoftGameLauncher.exe`, `UbisoftConnectUpdater.exe` | `UpcElevationService`, `UplayService.exe`, `UplayWebCore.exe`, `UbisoftExtension.exe` | Stops `UpcElevationService` and Chromium helpers after exit and cloud save sync. |
 
-Adobe Creative Cloud (`Creative Cloud.exe`) and CurseForge / Overwolf (`CurseForge.exe`, `Overwolf.exe`, `OverwolfBrowser.exe`) use Session-1 visible-window tracking from the tray host so their windows stay Active while open and sleep automatically after closing to tray. Minimize-to-tray game launchers like EA App and Ubisoft Connect remain pure process triggers and stay Active until you exit them from the tray so games and downloads aren't interrupted.
+Adobe Creative Cloud (`Creative Cloud.exe`), CurseForge (`CurseForge.exe`), and Overwolf / Outplayed (`Overwolf.exe`, `OverwolfBrowser.exe`) use Session-1 visible-window tracking from the tray host so their windows stay Active while open and sleep automatically after closing to tray. Minimize-to-tray game launchers like EA App and Ubisoft Connect remain pure process triggers and stay Active until you exit them from the tray so games and downloads aren't interrupted.
 
 ## Footprint & Architecture
 

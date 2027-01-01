@@ -20,10 +20,11 @@ public sealed class Phase3EngineAndProfilesTests : IDisposable
     [
         "adobe-cc.json",
         "battle-net.json",
-        "curseforge-overwolf.json",
+        "curseforge.json",
         "ea-app.json",
         "epic-games.json",
         "gog-galaxy.json",
+        "overwolf.json",
         "rockstar-launcher.json",
         "ubisoft-connect.json"
     ];
@@ -46,7 +47,7 @@ public sealed class Phase3EngineAndProfilesTests : IDisposable
     }
 
     [Fact]
-    public void BundledProfiles_All8DeserializeCleanly_AreDisjoint_HaveNoDeniedEntries_AndHaveWarnings()
+    public void BundledProfiles_All9DeserializeCleanly_AreDisjoint_HaveNoDeniedEntries_AndHaveWarnings()
     {
         Assert.True(Directory.Exists(ProfilesDirectory), $"Profiles directory missing: {ProfilesDirectory}");
 
@@ -72,12 +73,23 @@ public sealed class Phase3EngineAndProfilesTests : IDisposable
             Assert.True(seenIds.Add(profile.Id), $"Duplicate profile id '{profile.Id}' in '{fileName}'.");
             Assert.False(string.IsNullOrWhiteSpace(profile.DisplayName), $"Missing displayName in '{fileName}'.");
             Assert.False(string.IsNullOrWhiteSpace(profile.UiWarning), $"Missing uiWarning in '{fileName}'.");
-            int minCooldown = profile.Id.Equals("curseforge-overwolf", StringComparison.OrdinalIgnoreCase) ? 15 : 60;
+            int minCooldown = profile.Id.Equals("curseforge", StringComparison.OrdinalIgnoreCase) ||
+                              profile.Id.Equals("overwolf", StringComparison.OrdinalIgnoreCase)
+                ? 15
+                : 60;
             Assert.True(profile.CooldownSeconds >= minCooldown, $"Profile '{profile.Id}' cooldown must be >= {minCooldown}s.");
             Assert.True(
                 profile.TriggerProcesses.Count > 0 || profile.WindowTriggerProcesses.Count > 0,
                 $"Profile '{profile.Id}' must declare at least one triggerProcesses or windowTriggerProcesses entry.");
-            Assert.NotEmpty(profile.ManagedServices);
+            if (profile.Id.Equals("curseforge", StringComparison.OrdinalIgnoreCase))
+            {
+                Assert.Empty(profile.ManagedServices);
+            }
+            else
+            {
+                Assert.NotEmpty(profile.ManagedServices);
+            }
+
             Assert.NotEmpty(profile.ManagedProcesses);
 
             // Disjointness invariant: zero overlap between triggerProcesses and managedProcesses.
@@ -114,7 +126,7 @@ public sealed class Phase3EngineAndProfilesTests : IDisposable
             Assert.Empty(validation.BlockedDeniedProcesses);
         }
 
-        Assert.Equal(8, seenIds.Count);
+        Assert.Equal(9, seenIds.Count);
     }
 
     [Fact]
@@ -193,22 +205,44 @@ public sealed class Phase3EngineAndProfilesTests : IDisposable
         Assert.True(ccManaged.RequireIoIdle);
         Assert.Equal(@"\Adobe\", adobe.ManagedProcesses[^1].PathContains);
 
-        // CurseForge / Overwolf: defaultEnabled MUST be false, parent Overwolf.exe first,
-        // 15s cooldown, window-trigger-only (CurseForge.exe moved out of triggerProcesses, NOT in managedProcesses),
-        // OverwolfHelper64.exe included, and requireIoIdle=false (no cloud save sync; ad helpers constantly emit >8 KB/s I/O).
-        SuiteProfile curseforge = Load("curseforge-overwolf.json");
-        Assert.False(curseforge.DefaultEnabled);
+        // Standalone CurseForge: defaultEnabled MUST be true, 15s cooldown, no Windows services,
+        // window-trigger-only CurseForge.exe + IoGuard-protected CurseForge.exe managed process.
+        SuiteProfile curseforge = Load("curseforge.json");
+        Assert.Equal("curseforge", curseforge.Id);
+        Assert.Equal("CurseForge", curseforge.DisplayName);
+        Assert.True(curseforge.DefaultEnabled);
         Assert.Equal(15, curseforge.CooldownSeconds);
+        Assert.Empty(curseforge.DetectServices);
+        Assert.Equal([@"%LocalAppData%\Programs\CurseForge Windows"], curseforge.DetectPaths.ToArray());
         Assert.Empty(curseforge.TriggerProcesses);
-        Assert.Equal(
-            ["Overwolf.exe", "OverwolfBrowser.exe", "CurseForge.exe"],
-            curseforge.WindowTriggerProcesses.ToArray());
+        Assert.Equal(["CurseForge.exe"], curseforge.WindowTriggerProcesses.ToArray());
+        Assert.Empty(curseforge.ManagedServices);
+        ManagedProcessSpec cfManaged = Assert.Single(curseforge.ManagedProcesses);
+        Assert.Equal("CurseForge.exe", cfManaged.ExecutableName);
+        Assert.True(cfManaged.RequireIoIdle);
+        Assert.Contains("CurseForge", curseforge.UiWarning!, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("15s", curseforge.UiWarning!, StringComparison.OrdinalIgnoreCase);
+
+        // Overwolf / Outplayed: defaultEnabled MUST be false, parent Overwolf.exe first,
+        // 15s cooldown, window-trigger-only (Overwolf.exe + OverwolfBrowser.exe, NO CurseForge.exe),
+        // OverwolfHelper64.exe included, and requireIoIdle=false (no cloud save sync; ad helpers constantly emit >8 KB/s I/O).
+        SuiteProfile overwolf = Load("overwolf.json");
+        Assert.Equal("overwolf", overwolf.Id);
+        Assert.Equal("Overwolf / Outplayed", overwolf.DisplayName);
+        Assert.False(overwolf.DefaultEnabled);
+        Assert.Equal(15, overwolf.CooldownSeconds);
+        Assert.Equal(["OverwolfUpdater"], overwolf.DetectServices.ToArray());
+        Assert.Equal([@"%ProgramFiles(x86)%\Overwolf", @"%ProgramData%\Overwolf"], overwolf.DetectPaths.ToArray());
+        Assert.Empty(overwolf.TriggerProcesses);
+        Assert.Equal(["Overwolf.exe", "OverwolfBrowser.exe"], overwolf.WindowTriggerProcesses.ToArray());
         Assert.Equal(
             ["Overwolf.exe", "OverwolfBrowser.exe", "OverwolfHelper.exe", "OverwolfHelper64.exe", "OverwolfLauncher.exe"],
-            curseforge.ManagedProcesses.Select(p => p.ExecutableName).ToArray());
-        Assert.DoesNotContain(curseforge.ManagedProcesses, p =>
+            overwolf.ManagedProcesses.Select(p => p.ExecutableName).ToArray());
+        Assert.DoesNotContain(overwolf.WindowTriggerProcesses, w =>
+            w.Equals("CurseForge.exe", StringComparison.OrdinalIgnoreCase));
+        Assert.DoesNotContain(overwolf.ManagedProcesses, p =>
             p.ExecutableName.Equals("CurseForge.exe", StringComparison.OrdinalIgnoreCase));
-        Assert.All(curseforge.ManagedProcesses, p => Assert.False(p.RequireIoIdle));
+        Assert.All(overwolf.ManagedProcesses, p => Assert.False(p.RequireIoIdle));
 
         // Battle.net: Agent.exe (IoGuard) and AgentHelper.exe (no IoGuard) both pathContains "\Battle.net\Agent\"
         SuiteProfile bnet = Load("battle-net.json");
@@ -249,20 +283,19 @@ public sealed class Phase3EngineAndProfilesTests : IDisposable
         SuiteProfile ubisoft = Load("ubisoft-connect.json");
         Assert.Contains(ubisoft.TriggerProcesses, t => t.ExecutableName.Equals("UbisoftConnectUpdater.exe", StringComparison.OrdinalIgnoreCase));
 
-        // CurseForge / Overwolf: CurseForge.exe is a window trigger and uiWarning explains visible-window awareness and 15s sleep
-        Assert.Contains(curseforge.WindowTriggerProcesses, w => w.Equals("CurseForge.exe", StringComparison.OrdinalIgnoreCase));
-        Assert.Contains("CurseForge", curseforge.UiWarning!, StringComparison.OrdinalIgnoreCase);
-        Assert.Contains("Overwolf", curseforge.UiWarning!, StringComparison.OrdinalIgnoreCase);
-        Assert.Contains("15s", curseforge.UiWarning!, StringComparison.OrdinalIgnoreCase);
-        Assert.Contains("Outplayed", curseforge.UiWarning!, StringComparison.OrdinalIgnoreCase);
-        Assert.Contains("overlays", curseforge.UiWarning!, StringComparison.OrdinalIgnoreCase);
+        // Overwolf / Outplayed: uiWarning explains visible-window awareness, 15s sleep, Outplayed, and overlays
+        Assert.Contains("Overwolf", overwolf.UiWarning!, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("15s", overwolf.UiWarning!, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("Outplayed", overwolf.UiWarning!, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("overlays", overwolf.UiWarning!, StringComparison.OrdinalIgnoreCase);
 
-        // Hard invariant: ONLY adobe-cc and curseforge-overwolf opt into windowTriggerProcesses; all other 6 profiles remain pure process triggers.
+        // Hard invariant: ONLY adobe-cc, curseforge, and overwolf opt into windowTriggerProcesses; all other 6 profiles remain pure process triggers.
         foreach (string fileName in ExpectedProfileFiles)
         {
             SuiteProfile p = Load(fileName);
             if (p.Id.Equals("adobe-cc", StringComparison.OrdinalIgnoreCase) ||
-                p.Id.Equals("curseforge-overwolf", StringComparison.OrdinalIgnoreCase))
+                p.Id.Equals("curseforge", StringComparison.OrdinalIgnoreCase) ||
+                p.Id.Equals("overwolf", StringComparison.OrdinalIgnoreCase))
             {
                 Assert.NotEmpty(p.WindowTriggerProcesses);
             }
@@ -272,13 +305,13 @@ public sealed class Phase3EngineAndProfilesTests : IDisposable
             }
         }
 
-        // Regression: all 9 required companion services across the 8 profiles have startOnWake == true (GalaxyCommunication stays false: Win32=1053 on SCM start)
+        // Regression: all 9 required companion services across the 9 profiles have startOnWake == true (GalaxyCommunication stays false: Win32=1053 on SCM start)
         var expectedStartOnWake = new (string File, string Service)[]
         {
             ("ea-app.json", "EABackgroundService"),
             ("rockstar-launcher.json", "Rockstar Service"),
             ("ubisoft-connect.json", "UpcElevationService"),
-            ("curseforge-overwolf.json", "OverwolfUpdater"),
+            ("overwolf.json", "OverwolfUpdater"),
             ("epic-games.json", "EpicOnlineServices"),
             ("gog-galaxy.json", "GalaxyClientService"),
             ("battle-net.json", "battlenet_helpersvc"),
@@ -1722,11 +1755,11 @@ public sealed class Phase3EngineAndProfilesTests : IDisposable
         ServiceStatusSnapshot disabledSnap = worker.GetStatusSnapshot();
         Assert.Empty(disabledSnap.WindowTriggerExes);
 
-        // Enable curseforge-overwolf -> windowTriggerExes exposes distinct Overwolf/CurseForge exes.
-        IpcResponse enableResp = await worker.SetProfileEnabledAsync("curseforge-overwolf", enabled: true, CancellationToken.None);
+        // Enable overwolf -> windowTriggerExes exposes distinct Overwolf exes.
+        IpcResponse enableResp = await worker.SetProfileEnabledAsync("overwolf", enabled: true, CancellationToken.None);
         Assert.True(enableResp.Ok);
         Assert.NotNull(enableResp.Status);
-        Assert.Equal(["Overwolf.exe", "OverwolfBrowser.exe", "CurseForge.exe"], enableResp.Status.WindowTriggerExes);
+        Assert.Equal(["Overwolf.exe", "OverwolfBrowser.exe"], enableResp.Status.WindowTriggerExes);
         Assert.Equal("Sleeping", Assert.Single(enableResp.Status.Profiles).State);
 
         DateTimeOffset now = DateTimeOffset.UtcNow;
@@ -1800,7 +1833,7 @@ public sealed class Phase3EngineAndProfilesTests : IDisposable
 
         worker.LoadProfiles();
         worker.InitializeProfilesFromSnapshot(runningProcesses);
-        await worker.SetProfileEnabledAsync("curseforge-overwolf", enabled: true, CancellationToken.None);
+        await worker.SetProfileEnabledAsync("overwolf", enabled: true, CancellationToken.None);
 
         DateTimeOffset now = DateTimeOffset.UtcNow;
         Assert.True(worker.ReportWindowTriggers(["OverwolfBrowser.exe"], now).Ok);
@@ -1813,9 +1846,9 @@ public sealed class Phase3EngineAndProfilesTests : IDisposable
         Assert.Equal(1, Assert.Single(status.Profiles).ActiveTriggerCount);
 
         // Manual sleep refuses cleanly while visible Overwolf window is active.
-        IpcResponse blocked = await worker.ManualSleepAsync("curseforge-overwolf", CancellationToken.None);
+        IpcResponse blocked = await worker.ManualSleepAsync("overwolf", CancellationToken.None);
         Assert.False(blocked.Ok);
-        Assert.Equal("Close CurseForge / Overwolf first before sleeping.", blocked.Error);
+        Assert.Equal("Close Overwolf / Outplayed first before sleeping.", blocked.Error);
         Assert.Empty(events);
         Assert.Equal("Awake", Assert.Single(blocked.Status!.Profiles).State);
 
@@ -1854,7 +1887,7 @@ public sealed class Phase3EngineAndProfilesTests : IDisposable
 
         worker.LoadProfiles();
         worker.InitializeProfilesFromSnapshot(runningProcesses);
-        await worker.SetProfileEnabledAsync("curseforge-overwolf", enabled: true, CancellationToken.None);
+        await worker.SetProfileEnabledAsync("overwolf", enabled: true, CancellationToken.None);
 
         DateTimeOffset t0 = DateTimeOffset.UtcNow;
         Assert.True(worker.ReportWindowTriggers(["Overwolf.exe"], t0).Ok);
@@ -2181,7 +2214,7 @@ public sealed class Phase3EngineAndProfilesTests : IDisposable
             ("ea-app.json", [@"%ProgramData%\EA Desktop"]),
             ("rockstar-launcher.json", [@"%ProgramData%\Rockstar Games\Launcher"]),
             ("gog-galaxy.json", [@"%ProgramData%\GOG.com\Galaxy"]),
-            ("curseforge-overwolf.json", [@"%ProgramData%\Overwolf"]),
+            ("overwolf.json", [@"%ProgramData%\Overwolf"]),
             ("ubisoft-connect.json", [@"%ProgramData%\Ubisoft"]),
             ("adobe-cc.json", [@"%ProgramData%\Adobe"]),
             ("battle-net.json", [@"%ProgramData%\Battle.net\Agent"])
@@ -2309,13 +2342,346 @@ public sealed class Phase3EngineAndProfilesTests : IDisposable
         Assert.Contains(manualLogs, e => e.Message.Contains("TerminateProcess('AgentHelper.exe', PID 3002) -> Terminated (PrivateWS=15.6 MB)", StringComparison.Ordinal));
     }
 
+    [Fact]
+    public void ProfileValidator_AcceptsEmptyManagedServices_WhenManagedProcessesNonEmpty()
+    {
+        var profile = new SuiteProfile
+        {
+            Id = "curseforge",
+            DisplayName = "CurseForge",
+            DefaultEnabled = true,
+            CooldownSeconds = 15,
+            DetectServices = [],
+            DetectPaths = [@"%LocalAppData%\Programs\CurseForge Windows"],
+            TriggerProcesses = [],
+            WindowTriggerProcesses = ["CurseForge.exe"],
+            ManagedServices = [],
+            ManagedProcesses =
+            [
+                new ManagedProcessSpec { ExecutableName = "CurseForge.exe", RequireIoIdle = true }
+            ]
+        };
+
+        ProfileValidationResult result = ProfileValidator.ValidateAndSanitize(profile);
+
+        Assert.True(result.IsValid, result.Error);
+        Assert.NotNull(result.SanitizedProfile);
+        Assert.Empty(result.SanitizedProfile.ManagedServices);
+        Assert.Single(result.SanitizedProfile.ManagedProcesses);
+        Assert.Equal(["CurseForge.exe"], result.SanitizedProfile.WindowTriggerProcesses.ToArray());
+    }
+
+    [Fact]
+    public void ProfileInstallationDetector_DetectsStandaloneCurseForgeAndAppData_UnderLocalSystemUserProfiles()
+    {
+        var curseforgeProfile = new SuiteProfile
+        {
+            Id = "curseforge",
+            DisplayName = "CurseForge",
+            DefaultEnabled = true,
+            CooldownSeconds = 15,
+            DetectServices = [],
+            DetectPaths = [@"%LocalAppData%\Programs\CurseForge Windows"],
+            TriggerProcesses = [],
+            WindowTriggerProcesses = ["CurseForge.exe"],
+            ManagedServices = [],
+            ManagedProcesses = [new ManagedProcessSpec { ExecutableName = "CurseForge.exe", RequireIoIdle = true }]
+        };
+
+        var emptyScm = new FakeServiceControlManager([]);
+
+        // Under LocalSystem, %LocalAppData% expands to systemprofile (missing), so only per-user profile probe matches.
+        Assert.True(ProfileInstallationDetector.IsInstalled(
+            curseforgeProfile,
+            emptyScm,
+            hasRunningTriggerProcess: false,
+            pathExists: p => p.Equals(@"C:\Users\PlayerOne\AppData\Local\Programs\CurseForge Windows", StringComparison.OrdinalIgnoreCase),
+            enumerateUserProfileDirectories: () => [@"C:\Users\OtherUser", @"C:\Users\PlayerOne"]));
+
+        Assert.False(ProfileInstallationDetector.IsInstalled(
+            curseforgeProfile,
+            emptyScm,
+            hasRunningTriggerProcess: false,
+            pathExists: _ => false,
+            enumerateUserProfileDirectories: () => [@"C:\Users\PlayerOne"]));
+
+        // Verify %AppData% (Roaming) fallback under LocalSystem as well.
+        var roamingProfile = curseforgeProfile with { DetectPaths = [@"%AppData%\StandaloneApp"] };
+        Assert.True(ProfileInstallationDetector.IsInstalled(
+            roamingProfile,
+            emptyScm,
+            hasRunningTriggerProcess: false,
+            pathExists: p => p.Equals(@"C:\Users\PlayerOne\AppData\Roaming\StandaloneApp", StringComparison.OrdinalIgnoreCase),
+            enumerateUserProfileDirectories: () => [@"C:\Users\PlayerOne"]));
+    }
+
+    [Fact]
+    public async Task SleepExecutor_TerminatesMultiPidSameExecutable_OldestCreationTimeFirst_AcrossAll7ElectronProcesses()
+    {
+        var profile = new SuiteProfile
+        {
+            Id = "curseforge",
+            DisplayName = "CurseForge",
+            DefaultEnabled = true,
+            CooldownSeconds = 15,
+            TriggerProcesses = [],
+            WindowTriggerProcesses = ["CurseForge.exe"],
+            ManagedServices = [],
+            ManagedProcesses = [new ManagedProcessSpec { ExecutableName = "CurseForge.exe", RequireIoIdle = true }]
+        };
+
+        // Simulate Windows PID reuse: Electron main browser process (18000) is oldest,
+        // while GPU/network/renderer children have lower recycled PIDs.
+        var running = new Dictionary<uint, string>
+        {
+            [4000] = "CurseForge.exe",
+            [4500] = "CurseForge.exe",
+            [7200] = "CurseForge.exe",
+            [11000] = "CurseForge.exe",
+            [14000] = "CurseForge.exe",
+            [15500] = "CurseForge.exe",
+            [18000] = "CurseForge.exe"
+        };
+
+        var creationTimes = new Dictionary<uint, long?>
+        {
+            [18000] = 1000, // Oldest: Electron main browser process
+            [4000] = 1100,  // GPU child (recycled lower PID)
+            [7200] = 1200,  // Network child
+            [4500] = 1300,  // Utility child
+            [11000] = 1400, // Renderer 1
+            [14000] = 1400, // Same creation tick as 11000 -> tie-break by PID ascending
+            [15500] = null  // Unavailable creation time -> sorted last
+        };
+
+        var killedPids = new List<uint>();
+        var events = new List<string>();
+        var fakeScm = new FakeServiceControlManager(events);
+        var baselineStore = new BaselineStore(_baselinePath);
+
+        SleepExecutionResult result = await SleepExecutor.ExecuteAsync(
+            profile: profile,
+            dryRun: false,
+            scm: fakeScm,
+            baselineStore: baselineStore,
+            getRunningProcesses: () => running,
+            queryFullImagePath: _ => null,
+            terminateProcess: (pid, _, _) =>
+            {
+                killedPids.Add(pid);
+                return new ProcessTerminationOutcome(Terminated: true, FreedBytes: 30UL * 1024 * 1024);
+            },
+            shouldContinue: () => true,
+            queryProcessCreationTime: pid => creationTimes.GetValueOrDefault(pid));
+
+        Assert.Equal(7, result.TerminatedCount);
+        Assert.Equal(210UL * 1024 * 1024, result.FreedBytes);
+        Assert.Empty(events); // Zero SCM operations for managedServices: []
+        Assert.Equal([18000u, 4000u, 7200u, 4500u, 11000u, 14000u, 15500u], killedPids);
+    }
+
+    [Fact]
+    public async Task SleeperWorker_StandaloneCurseForge_EvaluatesIoAcrossAll7Pids_TerminatesAll7_AndRecordsZeroLoopBrokenStrikes()
+    {
+        string profilesDir = Path.Combine(_tempDir, "profiles_curseforge_7pid");
+        Directory.CreateDirectory(profilesDir);
+        File.Copy(
+            Path.Combine(ProfilesDirectory, "curseforge.json"),
+            Path.Combine(profilesDir, "curseforge.json"));
+
+        var events = new List<string>();
+        var fakeScm = new FakeServiceControlManager(events);
+        var runningProcesses = new Dictionary<uint, string>();
+        var sampledPids = new HashSet<uint>();
+        int busySamplesRemaining = 0;
+        ulong busyCounter = 0;
+
+        var ioGuard = new IoGuard(
+            timeProvider: TimeProvider.System,
+            sampleWindow: TimeSpan.FromMilliseconds(25),
+            hardDeferralCap: TimeSpan.FromSeconds(5),
+            sampler: pid =>
+            {
+                lock (sampledPids)
+                {
+                    sampledPids.Add(pid);
+                }
+
+                if (pid == 4000 && Interlocked.Decrement(ref busySamplesRemaining) >= 0)
+                {
+                    busyCounter += 500_000;
+                    return new IoReadSample(Exists: true, AccessDenied: false, TotalTransferBytes: busyCounter);
+                }
+
+                return new IoReadSample(Exists: true, AccessDenied: false, TotalTransferBytes: 1024);
+            });
+
+        using var etw = new EtwProcessWatcher();
+        using var lifetime = new FakeHostApplicationLifetime();
+        using var worker = new SleeperWorker(
+            new SleeperOptions(DryRun: false, ConsoleMode: true, ProfilesDirectory: profilesDir),
+            new BaselineStore(_baselinePath),
+            new SettingsStore(Path.Combine(_tempDir, "settings_cf_7pid.json")),
+            fakeScm,
+            ioGuard,
+            etw,
+            lifetime,
+            Microsoft.Extensions.Logging.Abstractions.NullLogger<SleeperWorker>.Instance,
+            getRunningProcesses: () => new Dictionary<uint, string>(runningProcesses),
+            terminateProcess: (pid, exe, _) =>
+            {
+                runningProcesses.Remove(pid);
+                events.Add($"KILL:{exe}:{pid}");
+                return new ProcessTerminationOutcome(Terminated: true, FreedBytes: 25UL * 1024 * 1024);
+            },
+            queryProcessCreationTime: pid => pid == 18000u ? 1000L : 2000L + pid);
+
+        worker.LoadProfiles();
+        worker.InitializeProfilesFromSnapshot(runningProcesses);
+
+        // Standalone CurseForge is enabled by default and exposes CurseForge.exe window trigger immediately.
+        ServiceStatusSnapshot initial = worker.GetStatusSnapshot();
+        Assert.Equal(["CurseForge.exe"], initial.WindowTriggerExes);
+        ProfileStatusDto initialProfile = Assert.Single(initial.Profiles);
+        Assert.Equal("curseforge", initialProfile.Id);
+        Assert.True(initialProfile.Enabled);
+        Assert.Equal("Sleeping", initialProfile.State);
+
+        DateTimeOffset now = DateTimeOffset.UtcNow;
+        uint[] electronPids = [18000u, 4000u, 4500u, 7200u, 11000u, 14000u, 15500u];
+
+        // Repeat 4 full launch -> close-to-tray -> IoGuard -> terminate-all-7 cycles:
+        // must never leave orphans and must never trigger false LoopBroken strikes.
+        for (int cycle = 0; cycle < 4; cycle++)
+        {
+            events.Clear();
+            sampledPids.Clear();
+            Volatile.Write(ref busySamplesRemaining, cycle == 0 ? 2 : 0);
+
+            // 7 Electron CurseForge.exe processes spawn when user launches CurseForge.
+            foreach (uint pid in electronPids)
+            {
+                runningProcesses[pid] = "CurseForge.exe";
+                worker.OnProcessStarted(pid, "CurseForge.exe");
+            }
+
+            if (cycle > 0)
+            {
+                Assert.Equal("Cooldown", Assert.Single(worker.GetStatusSnapshot().Profiles).State);
+            }
+
+            // Visible CurseForge window appears during grace -> Awake with 0 strikes and 0 kills.
+            now = now.AddSeconds(2);
+            Assert.True(worker.ReportWindowTriggers(["CurseForge.exe"], now).Ok);
+            await worker.DrainProfilesAsync(cancelFirst: false, TimeSpan.FromSeconds(3));
+            Assert.Equal("Awake", Assert.Single(worker.GetStatusSnapshot().Profiles).State);
+            Assert.Empty(events);
+
+            // Close CurseForge to tray (all 7 PIDs keep running, window disappears) -> 15s cooldown.
+            now = now.AddSeconds(5);
+            Assert.True(worker.ReportWindowTriggers([], now).Ok);
+            Assert.Equal("Cooldown", Assert.Single(worker.GetStatusSnapshot().Profiles).State);
+
+            // Cooldown expires -> SyncDeferred (IoGuard evaluates all 7 PIDs) -> Sleeping -> kills all 7 PIDs.
+            now = now.AddSeconds(15);
+            worker.TickProfiles(now, CancellationToken.None);
+            await worker.DrainProfilesAsync(cancelFirst: false, TimeSpan.FromSeconds(5));
+
+            ProfileStatusDto slept = Assert.Single(worker.GetStatusSnapshot().Profiles);
+            Assert.Equal("Sleeping", slept.State);
+            Assert.Equal(175UL * 1024 * 1024, slept.RamSavedBytes);
+            Assert.Empty(runningProcesses); // Zero orphan PIDs left behind
+            Assert.Equal(7, events.Count);
+            Assert.Equal("KILL:CurseForge.exe:18000", events[0]); // Oldest Electron main PID terminated first
+            foreach (uint pid in electronPids)
+            {
+                Assert.Contains(pid, sampledPids);
+                Assert.Contains($"KILL:CurseForge.exe:{pid}", events);
+            }
+
+            now = now.AddSeconds(5);
+        }
+
+        // Confirm strictly 0 strikes accumulated across the 4 launch cycles:
+        // 2 expired headless respawns must re-sleep cleanly, and only the 3rd trips LoopBroken.
+        for (int strike = 1; strike <= 2; strike++)
+        {
+            worker.OnProcessStarted((uint)(25000 + strike), "CurseForge.exe");
+            now = now.AddSeconds(15);
+            worker.TickProfiles(now, CancellationToken.None);
+            await worker.DrainProfilesAsync(cancelFirst: false, TimeSpan.FromSeconds(5));
+            Assert.Equal("Sleeping", Assert.Single(worker.GetStatusSnapshot().Profiles).State);
+            now = now.AddSeconds(5);
+        }
+
+        worker.OnProcessStarted(25003u, "CurseForge.exe");
+        now = now.AddSeconds(15);
+        worker.TickProfiles(now, CancellationToken.None);
+        Assert.Equal("LoopBroken", Assert.Single(worker.GetStatusSnapshot().Profiles).State);
+    }
+
+    [Fact]
+    public async Task SleeperWorker_UpgradeFromV100_RestoresOverwolfUpdaterFromBaseline_WhenOverwolfDisabledByDefault()
+    {
+        string profilesDir = Path.Combine(_tempDir, "profiles_v100_upgrade");
+        Directory.CreateDirectory(profilesDir);
+        File.Copy(Path.Combine(ProfilesDirectory, "curseforge.json"), Path.Combine(profilesDir, "curseforge.json"));
+        File.Copy(Path.Combine(ProfilesDirectory, "overwolf.json"), Path.Combine(profilesDir, "overwolf.json"));
+
+        // Pre-seed v1.0.0 baseline.json recorded under legacy curseforge-overwolf profile.
+        var baselineStore = new BaselineStore(_baselinePath);
+        baselineStore.RecordIfAbsent("OverwolfUpdater", ServiceStartMode.Automatic, originalDelayedAutostart: false);
+
+        // Pre-seed legacy v1.0.0 settings.json override key to confirm clean upgrade tolerance.
+        var settingsStore = new SettingsStore(Path.Combine(_tempDir, "settings_v100_upgrade.json"));
+        settingsStore.SetProfileEnabled("curseforge-overwolf", enabled: true);
+
+        var events = new List<string>();
+        var fakeScm = new FakeServiceControlManager(events);
+        fakeScm.Services["OverwolfUpdater"] = new ServiceConfigInfo(
+            ServiceOperationStatus.Success,
+            ServiceStartMode.Manual,
+            DelayedAutostart: false,
+            CurrentState: ServiceControlManager.ServiceStopped);
+
+        using var etw = new EtwProcessWatcher();
+        using var lifetime = new FakeHostApplicationLifetime();
+        using var worker = new SleeperWorker(
+            new SleeperOptions(DryRun: false, ConsoleMode: true, ProfilesDirectory: profilesDir),
+            baselineStore,
+            settingsStore,
+            fakeScm,
+            new IoGuard(),
+            etw,
+            lifetime,
+            Microsoft.Extensions.Logging.Abstractions.NullLogger<SleeperWorker>.Instance,
+            getRunningProcesses: () => new Dictionary<uint, string>(),
+            terminateProcess: (_, _, _) => new ProcessTerminationOutcome(false, 0));
+
+        worker.LoadProfiles();
+        worker.InitializeProfilesFromSnapshot(new Dictionary<uint, string>());
+
+        ServiceStatusSnapshot snap = worker.GetStatusSnapshot();
+        Assert.Equal(2, snap.Profiles.Count);
+        Assert.True(Assert.Single(snap.Profiles, p => p.Id == "curseforge").Enabled);
+        Assert.False(Assert.Single(snap.Profiles, p => p.Id == "overwolf").Enabled);
+
+        IpcResponse restoreResp = await worker.RestoreAllInPlaceAsync(CancellationToken.None);
+
+        Assert.True(restoreResp.Ok, restoreResp.Error);
+        Assert.NotNull(restoreResp.RestoreResult);
+        Assert.Equal(1, restoreResp.RestoreResult.RestoredServices);
+        Assert.Equal(0, restoreResp.RestoreResult.FailedServices);
+        Assert.Equal(["SET:OverwolfUpdater:Automatic", "START:OverwolfUpdater"], events);
+    }
+
     private string CreateOverwolfTestProfilesDir(string folderName)
     {
         string profilesDir = Path.Combine(_tempDir, folderName);
         Directory.CreateDirectory(profilesDir);
         File.Copy(
-            Path.Combine(ProfilesDirectory, "curseforge-overwolf.json"),
-            Path.Combine(profilesDir, "curseforge-overwolf.json"));
+            Path.Combine(ProfilesDirectory, "overwolf.json"),
+            Path.Combine(profilesDir, "overwolf.json"));
         return profilesDir;
     }
 

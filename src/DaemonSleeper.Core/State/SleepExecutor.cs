@@ -24,7 +24,8 @@ public static class SleepExecutor
         CancellationToken cancellationToken = default,
         bool isInstalled = true,
         bool isManual = false,
-        Func<uint, ulong>? queryServiceWorkingSetBytes = null)
+        Func<uint, ulong>? queryServiceWorkingSetBytes = null,
+        Func<uint, long?>? queryProcessCreationTime = null)
     {
         ArgumentNullException.ThrowIfNull(profile);
         ArgumentNullException.ThrowIfNull(scm);
@@ -186,7 +187,31 @@ public static class SleepExecutor
                 }
             }
 
-            candidates.Sort(static (a, b) => a.Pid.CompareTo(b.Pid));
+            if (candidates.Count > 1 && queryProcessCreationTime is not null)
+            {
+                List<(uint Pid, string ExeName, long CreationTime)> timedCandidates = new(candidates.Count);
+                foreach ((uint pid, string exeName) in candidates)
+                {
+                    long creationTime = queryProcessCreationTime(pid) ?? long.MaxValue;
+                    timedCandidates.Add((pid, exeName, creationTime));
+                }
+
+                timedCandidates.Sort(static (a, b) =>
+                {
+                    int cmp = a.CreationTime.CompareTo(b.CreationTime);
+                    return cmp != 0 ? cmp : a.Pid.CompareTo(b.Pid);
+                });
+
+                candidates.Clear();
+                foreach ((uint pid, string exeName, _) in timedCandidates)
+                {
+                    candidates.Add((pid, exeName));
+                }
+            }
+            else
+            {
+                candidates.Sort(static (a, b) => a.Pid.CompareTo(b.Pid));
+            }
 
             foreach ((uint pid, string exeName) in candidates)
             {

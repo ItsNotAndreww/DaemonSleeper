@@ -39,6 +39,9 @@ RestartApplications=no
 [Languages]
 Name: "english"; MessagesFile: "compiler:Default.isl"
 
+[InstallDelete]
+Type: files; Name: "{app}\profiles\curseforge-overwolf.json"
+
 [Files]
 Source: "{#StagingDir}\DaemonSleeper.Service.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#StagingDir}\DaemonSleeper.Tray.exe"; DestDir: "{app}"; Flags: ignoreversion

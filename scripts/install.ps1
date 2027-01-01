@@ -285,6 +285,12 @@ foreach ($profileFile in $profileFiles) {
 }
 Write-Host ("Copied {0} profile(s) to '{1}'." -f $profileFiles.Count, $targetProfilesDir)
 
+$legacyCurseForgeProfile = Join-Path -Path $targetProfilesDir -ChildPath 'curseforge-overwolf.json'
+if (Test-Path -LiteralPath $legacyCurseForgeProfile -PathType Leaf) {
+    Remove-Item -LiteralPath $legacyCurseForgeProfile -Force
+    Write-Host ("Removed legacy profile '{0}'." -f $legacyCurseForgeProfile)
+}
+
 # 3. Create or update Windows service with quoted binPath and auto startup.
 $quotedBinPath = '\"' + $targetServiceExe + '\"'
 if ($serviceExists) {

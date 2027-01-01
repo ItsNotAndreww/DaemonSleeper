@@ -32,6 +32,7 @@ public sealed partial class SleeperWorker : BackgroundService, ISleeperControlle
     private readonly Func<IReadOnlyDictionary<uint, string>> _getRunningProcesses;
     private readonly Func<uint, string, string?, ProcessTerminationOutcome> _terminateProcess;
     private readonly Func<uint, string?> _queryFullImagePath;
+    private readonly Func<uint, long?> _queryProcessCreationTime;
     private readonly SemaphoreSlim _restoreGate = new(1, 1);
     private volatile ProfileRuntime[] _profiles = [];
 
@@ -70,7 +71,8 @@ public sealed partial class SleeperWorker : BackgroundService, ISleeperControlle
         ILogger<SleeperWorker> logger,
         Func<IReadOnlyDictionary<uint, string>>? getRunningProcesses,
         Func<uint, string, string?, ProcessTerminationOutcome>? terminateProcess,
-        Func<uint, string?>? queryFullImagePath = null)
+        Func<uint, string?>? queryFullImagePath = null,
+        Func<uint, long?>? queryProcessCreationTime = null)
     {
         _options = options;
         _baselineStore = baselineStore;
@@ -83,6 +85,7 @@ public sealed partial class SleeperWorker : BackgroundService, ISleeperControlle
         _getRunningProcesses = getRunningProcesses ?? _etwWatcher.GetTrackedProcessesSnapshot;
         _terminateProcess = terminateProcess ?? DefaultTerminateProcess;
         _queryFullImagePath = queryFullImagePath ?? TryQueryFullImagePath;
+        _queryProcessCreationTime = queryProcessCreationTime ?? TryQueryProcessCreationTime;
     }
 
     private static ProcessTerminationOutcome DefaultTerminateProcess(uint pid, string exeName, string? pathContains)
@@ -1301,7 +1304,8 @@ public sealed partial class SleeperWorker : BackgroundService, ISleeperControlle
                 logWarning: msg => _logger.LogWarning("{Message}", msg),
                 cancellationToken: ct,
                 isInstalled: isInstalled,
-                isManual: isManual).ConfigureAwait(false);
+                isManual: isManual,
+                queryProcessCreationTime: _queryProcessCreationTime).ConfigureAwait(false);
 
             completedCleanly = !ct.IsCancellationRequested;
         }
@@ -1391,11 +1395,40 @@ public sealed partial class SleeperWorker : BackgroundService, ISleeperControlle
         }
     }
 
+    private static long? TryQueryProcessCreationTime(uint pid)
+    {
+        nint hProcess = OpenProcess(ProcessQueryLimitedInformation, false, pid);
+        if (hProcess == 0)
+        {
+            return null;
+        }
+
+        try
+        {
+            return GetProcessTimes(hProcess, out long creationTime, out _, out _, out _)
+                ? creationTime
+                : null;
+        }
+        finally
+        {
+            CloseHandle(hProcess);
+        }
+    }
+
     [LibraryImport("kernel32.dll", SetLastError = true)]
     private static partial nint OpenProcess(
         uint dwDesiredAccess,
         [MarshalAs(UnmanagedType.Bool)] bool bInheritHandle,
         uint dwProcessId);
+
+    [LibraryImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static partial bool GetProcessTimes(
+        nint hProcess,
+        out long lpCreationTime,
+        out long lpExitTime,
+        out long lpKernelTime,
+        out long lpUserTime);
 
     [LibraryImport("kernel32.dll", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]

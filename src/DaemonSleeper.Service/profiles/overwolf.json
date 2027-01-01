@@ -1,22 +1,20 @@
 {
-  "id": "curseforge-overwolf",
-  "displayName": "CurseForge / Overwolf",
+  "id": "overwolf",
+  "displayName": "Overwolf / Outplayed",
   "defaultEnabled": false,
   "cooldownSeconds": 15,
-  "uiWarning": "Keeps Overwolf active while any Overwolf or CurseForge window is open, then sleeps 15s after closing to tray. Leave OFF only if you rely on headless Outplayed auto-clipping or in-game overlays without a visible window.",
+  "uiWarning": "Keeps Overwolf active while any Overwolf window is open, then sleeps 15s after closing to tray. Leave OFF if you rely on headless Outplayed auto-clipping or in-game overlays.",
   "detectServices": [
     "OverwolfUpdater"
   ],
   "detectPaths": [
     "%ProgramFiles(x86)%\\Overwolf",
-    "%LocalAppData%\\Programs\\CurseForge Windows",
     "%ProgramData%\\Overwolf"
   ],
   "triggerProcesses": [],
   "windowTriggerProcesses": [
     "Overwolf.exe",
-    "OverwolfBrowser.exe",
-    "CurseForge.exe"
+    "OverwolfBrowser.exe"
   ],
   "managedServices": [
     {
