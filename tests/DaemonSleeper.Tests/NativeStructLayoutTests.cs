@@ -280,12 +280,15 @@ public sealed class NativeStructLayoutTests
         Assert.Equal("adobe-cc", profile.Id);
         Assert.True(profile.DefaultEnabled);
         Assert.Equal(60, profile.CooldownSeconds);
-        Assert.Equal(13, profile.TriggerProcesses.Count);
+        Assert.Equal(12, profile.TriggerProcesses.Count);
+        Assert.DoesNotContain(profile.TriggerProcesses, t => t.ExecutableName.Equals("Creative Cloud.exe", StringComparison.OrdinalIgnoreCase));
+        Assert.Equal(["Creative Cloud.exe"], profile.WindowTriggerProcesses.ToArray());
         Assert.Equal(2, profile.ManagedServices.Count);
         Assert.Contains(profile.ManagedServices, s => s.Name == "AdobeUpdateService" && s.StartOnWake);
         Assert.Contains(profile.ManagedServices, s => s.Name == "AdobeARMservice" && s.StartOnWake);
         Assert.DoesNotContain(profile.ManagedServices, s => s.Name.Equals("AGSService", StringComparison.OrdinalIgnoreCase));
         Assert.DoesNotContain(profile.ManagedServices, s => s.Name.Equals("AGMService", StringComparison.OrdinalIgnoreCase));
+        Assert.Contains(profile.ManagedProcesses, p => p.ExecutableName == "Creative Cloud.exe" && p.RequireIoIdle);
         Assert.Contains(profile.ManagedProcesses, p => p.ExecutableName == "CoreSync.exe" && p.RequireIoIdle);
         Assert.Contains(profile.ManagedProcesses, p => p.ExecutableName == "node.exe" && p.PathContains == @"\Adobe\");
     }

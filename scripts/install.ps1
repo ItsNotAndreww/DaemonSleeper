@@ -285,15 +285,15 @@ foreach ($profileFile in $profileFiles) {
 }
 Write-Host ("Copied {0} profile(s) to '{1}'." -f $profileFiles.Count, $targetProfilesDir)
 
-# 3. Create or update Windows service with quoted binPath and delayed-auto startup.
+# 3. Create or update Windows service with quoted binPath and auto startup.
 $quotedBinPath = '\"' + $targetServiceExe + '\"'
 if ($serviceExists) {
     Write-Host ("Updating Windows service '{0}'..." -f $ServiceName)
-    $svcArgs = ('config {0} binPath= "{1}" start= delayed-auto DisplayName= "{2}"' -f $ServiceName, $quotedBinPath, $ServiceDisplayName)
+    $svcArgs = ('config {0} binPath= "{1}" start= auto DisplayName= "{2}"' -f $ServiceName, $quotedBinPath, $ServiceDisplayName)
 }
 else {
     Write-Host ("Creating Windows service '{0}'..." -f $ServiceName)
-    $svcArgs = ('create {0} binPath= "{1}" start= delayed-auto DisplayName= "{2}"' -f $ServiceName, $quotedBinPath, $ServiceDisplayName)
+    $svcArgs = ('create {0} binPath= "{1}" start= auto DisplayName= "{2}"' -f $ServiceName, $quotedBinPath, $ServiceDisplayName)
 }
 
 $svcResult = Invoke-NativeCommand -FilePath $scExe -Arguments $svcArgs
@@ -302,6 +302,15 @@ if ($svcResult.ExitCode -eq 1072) {
 }
 if ($svcResult.ExitCode -ne 0) {
     throw ("sc.exe failed (exit {0}): {1} {2}" -f $svcResult.ExitCode, $svcResult.StdOut, $svcResult.StdErr)
+}
+
+# Explicitly clear DelayedAutostart on in-place upgrades from v1.0.0 (delayed-auto -> auto).
+$serviceRegPath = "HKLM:\SYSTEM\CurrentControlSet\Services\$ServiceName"
+if (Test-Path -LiteralPath $serviceRegPath) {
+    $delayedProp = Get-ItemProperty -LiteralPath $serviceRegPath -Name 'DelayedAutostart' -ErrorAction SilentlyContinue
+    if ($null -ne $delayedProp -and [int]$delayedProp.DelayedAutostart -ne 0) {
+        Set-ItemProperty -LiteralPath $serviceRegPath -Name 'DelayedAutostart' -Value 0 -Type DWord -ErrorAction Stop
+    }
 }
 
 $descResult = Invoke-NativeCommand -FilePath $scExe -Arguments ('description {0} "{1}"' -f $ServiceName, $ServiceDescription)

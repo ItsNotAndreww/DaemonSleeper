@@ -12,12 +12,11 @@
     "%LocalAppData%\\Programs\\CurseForge Windows",
     "%ProgramData%\\Overwolf"
   ],
-  "triggerProcesses": [
-    "CurseForge.exe"
-  ],
+  "triggerProcesses": [],
   "windowTriggerProcesses": [
     "Overwolf.exe",
-    "OverwolfBrowser.exe"
+    "OverwolfBrowser.exe",
+    "CurseForge.exe"
   ],
   "managedServices": [
     {

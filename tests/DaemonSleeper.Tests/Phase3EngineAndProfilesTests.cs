@@ -74,7 +74,9 @@ public sealed class Phase3EngineAndProfilesTests : IDisposable
             Assert.False(string.IsNullOrWhiteSpace(profile.UiWarning), $"Missing uiWarning in '{fileName}'.");
             int minCooldown = profile.Id.Equals("curseforge-overwolf", StringComparison.OrdinalIgnoreCase) ? 15 : 60;
             Assert.True(profile.CooldownSeconds >= minCooldown, $"Profile '{profile.Id}' cooldown must be >= {minCooldown}s.");
-            Assert.NotEmpty(profile.TriggerProcesses);
+            Assert.True(
+                profile.TriggerProcesses.Count > 0 || profile.WindowTriggerProcesses.Count > 0,
+                $"Profile '{profile.Id}' must declare at least one triggerProcesses or windowTriggerProcesses entry.");
             Assert.NotEmpty(profile.ManagedServices);
             Assert.NotEmpty(profile.ManagedProcesses);
 
@@ -156,15 +158,22 @@ public sealed class Phase3EngineAndProfilesTests : IDisposable
             return p;
         }
 
-        // Adobe CC: 13 triggers, 2 services, 15 ordered processes ending with path-filtered node.exe
+        // Adobe CC: 12 process triggers (Creative Cloud.exe moved to windowTriggerProcesses),
+        // 2 services, 16 ordered processes (including IoGuard-protected Creative Cloud.exe) ending with path-filtered node.exe
         SuiteProfile adobe = Load("adobe-cc.json");
         Assert.True(adobe.DefaultEnabled);
+        Assert.Equal(60, adobe.CooldownSeconds);
+        Assert.Equal(12, adobe.TriggerProcesses.Count);
+        Assert.DoesNotContain(adobe.TriggerProcesses, t =>
+            t.ExecutableName.Equals("Creative Cloud.exe", StringComparison.OrdinalIgnoreCase));
+        Assert.Equal(["Creative Cloud.exe"], adobe.WindowTriggerProcesses.ToArray());
         Assert.Equal(
             [
                 "Adobe Desktop Service.exe",
                 "CoreSync.exe",
                 "CCLibrary.exe",
                 "AdobeCollabSync.exe",
+                "Creative Cloud.exe",
                 "Creative Cloud UI Helper.exe",
                 "Creative Cloud Helper.exe",
                 "Adobe CEF Helper.exe",
@@ -178,20 +187,27 @@ public sealed class Phase3EngineAndProfilesTests : IDisposable
                 "node.exe"
             ],
             adobe.ManagedProcesses.Select(p => p.ExecutableName).ToArray());
+        ManagedProcessSpec ccManaged = Assert.Single(
+            adobe.ManagedProcesses,
+            p => p.ExecutableName.Equals("Creative Cloud.exe", StringComparison.OrdinalIgnoreCase));
+        Assert.True(ccManaged.RequireIoIdle);
         Assert.Equal(@"\Adobe\", adobe.ManagedProcesses[^1].PathContains);
 
         // CurseForge / Overwolf: defaultEnabled MUST be false, parent Overwolf.exe first,
-        // 15s cooldown, windowTriggerProcesses enabled, OverwolfHelper64.exe included,
-        // and requireIoIdle=false (no cloud save sync; ad helpers constantly emit >8 KB/s I/O).
+        // 15s cooldown, window-trigger-only (CurseForge.exe moved out of triggerProcesses, NOT in managedProcesses),
+        // OverwolfHelper64.exe included, and requireIoIdle=false (no cloud save sync; ad helpers constantly emit >8 KB/s I/O).
         SuiteProfile curseforge = Load("curseforge-overwolf.json");
         Assert.False(curseforge.DefaultEnabled);
         Assert.Equal(15, curseforge.CooldownSeconds);
+        Assert.Empty(curseforge.TriggerProcesses);
         Assert.Equal(
-            ["Overwolf.exe", "OverwolfBrowser.exe"],
+            ["Overwolf.exe", "OverwolfBrowser.exe", "CurseForge.exe"],
             curseforge.WindowTriggerProcesses.ToArray());
         Assert.Equal(
             ["Overwolf.exe", "OverwolfBrowser.exe", "OverwolfHelper.exe", "OverwolfHelper64.exe", "OverwolfLauncher.exe"],
             curseforge.ManagedProcesses.Select(p => p.ExecutableName).ToArray());
+        Assert.DoesNotContain(curseforge.ManagedProcesses, p =>
+            p.ExecutableName.Equals("CurseForge.exe", StringComparison.OrdinalIgnoreCase));
         Assert.All(curseforge.ManagedProcesses, p => Assert.False(p.RequireIoIdle));
 
         // Battle.net: Agent.exe (IoGuard) and AgentHelper.exe (no IoGuard) both pathContains "\Battle.net\Agent\"
@@ -233,19 +249,20 @@ public sealed class Phase3EngineAndProfilesTests : IDisposable
         SuiteProfile ubisoft = Load("ubisoft-connect.json");
         Assert.Contains(ubisoft.TriggerProcesses, t => t.ExecutableName.Equals("UbisoftConnectUpdater.exe", StringComparison.OrdinalIgnoreCase));
 
-        // CurseForge / Overwolf: keeps CurseForge.exe trigger and explains visible-window awareness and 15s sleep in uiWarning
-        Assert.Contains(curseforge.TriggerProcesses, t => t.ExecutableName.Equals("CurseForge.exe", StringComparison.OrdinalIgnoreCase));
+        // CurseForge / Overwolf: CurseForge.exe is a window trigger and uiWarning explains visible-window awareness and 15s sleep
+        Assert.Contains(curseforge.WindowTriggerProcesses, w => w.Equals("CurseForge.exe", StringComparison.OrdinalIgnoreCase));
         Assert.Contains("CurseForge", curseforge.UiWarning!, StringComparison.OrdinalIgnoreCase);
         Assert.Contains("Overwolf", curseforge.UiWarning!, StringComparison.OrdinalIgnoreCase);
         Assert.Contains("15s", curseforge.UiWarning!, StringComparison.OrdinalIgnoreCase);
         Assert.Contains("Outplayed", curseforge.UiWarning!, StringComparison.OrdinalIgnoreCase);
         Assert.Contains("overlays", curseforge.UiWarning!, StringComparison.OrdinalIgnoreCase);
 
-        // Hard invariant: ONLY curseforge-overwolf opts into windowTriggerProcesses; all other 7 profiles remain pure process triggers.
+        // Hard invariant: ONLY adobe-cc and curseforge-overwolf opt into windowTriggerProcesses; all other 6 profiles remain pure process triggers.
         foreach (string fileName in ExpectedProfileFiles)
         {
             SuiteProfile p = Load(fileName);
-            if (p.Id.Equals("curseforge-overwolf", StringComparison.OrdinalIgnoreCase))
+            if (p.Id.Equals("adobe-cc", StringComparison.OrdinalIgnoreCase) ||
+                p.Id.Equals("curseforge-overwolf", StringComparison.OrdinalIgnoreCase))
             {
                 Assert.NotEmpty(p.WindowTriggerProcesses);
             }
@@ -344,6 +361,57 @@ public sealed class Phase3EngineAndProfilesTests : IDisposable
         ProfileValidationResult badVal = ProfileValidator.ValidateAndSanitize(badProfile);
         Assert.False(badVal.IsValid);
         Assert.Null(badVal.SanitizedProfile);
+    }
+
+    [Fact]
+    public void ProfileValidator_AcceptsWindowTriggerOnlyProfile_AndRejectsZeroTriggersInBothLists()
+    {
+        var windowOnlyProfile = new SuiteProfile
+        {
+            Id = "window-only-app",
+            DisplayName = "Window Only App",
+            TriggerProcesses = [],
+            WindowTriggerProcesses = ["CurseForge.exe", "Overwolf.exe"],
+            ManagedServices = [new ManagedServiceSpec { Name = "OverwolfUpdater", StartOnWake = true }],
+            ManagedProcesses = [new ManagedProcessSpec { ExecutableName = "Overwolf.exe", RequireIoIdle = false }]
+        };
+
+        ProfileValidationResult windowOnlyResult = ProfileValidator.ValidateAndSanitize(windowOnlyProfile);
+        Assert.True(windowOnlyResult.IsValid, windowOnlyResult.Error);
+        Assert.NotNull(windowOnlyResult.SanitizedProfile);
+        Assert.Empty(windowOnlyResult.SanitizedProfile.TriggerProcesses);
+        Assert.Equal(["CurseForge.exe", "Overwolf.exe"], windowOnlyResult.SanitizedProfile.WindowTriggerProcesses.ToArray());
+
+        // Null triggerProcesses with non-empty windowTriggerProcesses is also sanitized cleanly.
+        var nullTriggersWindowOnly = windowOnlyProfile with { TriggerProcesses = null! };
+        ProfileValidationResult nullTriggersResult = ProfileValidator.ValidateAndSanitize(nullTriggersWindowOnly);
+        Assert.True(nullTriggersResult.IsValid, nullTriggersResult.Error);
+        Assert.NotNull(nullTriggersResult.SanitizedProfile);
+        Assert.Empty(nullTriggersResult.SanitizedProfile.TriggerProcesses);
+
+        // Zero triggers across BOTH triggerProcesses and windowTriggerProcesses MUST still be rejected.
+        var emptyBoth = windowOnlyProfile with { TriggerProcesses = [], WindowTriggerProcesses = [] };
+        ProfileValidationResult emptyBothResult = ProfileValidator.ValidateAndSanitize(emptyBoth);
+        Assert.False(emptyBothResult.IsValid);
+        Assert.Null(emptyBothResult.SanitizedProfile);
+
+        var nullBoth = windowOnlyProfile with { TriggerProcesses = null!, WindowTriggerProcesses = [] };
+        ProfileValidationResult nullBothResult = ProfileValidator.ValidateAndSanitize(nullBoth);
+        Assert.False(nullBothResult.IsValid);
+        Assert.Null(nullBothResult.SanitizedProfile);
+
+        // Deny-listed managed services/processes are still blocked on window-trigger-only profiles.
+        var withDenied = windowOnlyProfile with
+        {
+            ManagedServices = [new ManagedServiceSpec { Name = "vgc", StartOnWake = true }],
+            ManagedProcesses = [new ManagedProcessSpec { ExecutableName = "BEService.exe", RequireIoIdle = false }]
+        };
+        ProfileValidationResult deniedResult = ProfileValidator.ValidateAndSanitize(withDenied);
+        Assert.True(deniedResult.IsValid, deniedResult.Error);
+        Assert.Equal(["vgc"], deniedResult.BlockedDeniedServices);
+        Assert.Equal(["BEService.exe"], deniedResult.BlockedDeniedProcesses);
+        Assert.Empty(deniedResult.SanitizedProfile!.ManagedServices);
+        Assert.Empty(deniedResult.SanitizedProfile.ManagedProcesses);
     }
 
     [Fact]
@@ -1654,11 +1722,11 @@ public sealed class Phase3EngineAndProfilesTests : IDisposable
         ServiceStatusSnapshot disabledSnap = worker.GetStatusSnapshot();
         Assert.Empty(disabledSnap.WindowTriggerExes);
 
-        // Enable curseforge-overwolf -> windowTriggerExes exposes distinct Overwolf exes.
+        // Enable curseforge-overwolf -> windowTriggerExes exposes distinct Overwolf/CurseForge exes.
         IpcResponse enableResp = await worker.SetProfileEnabledAsync("curseforge-overwolf", enabled: true, CancellationToken.None);
         Assert.True(enableResp.Ok);
         Assert.NotNull(enableResp.Status);
-        Assert.Equal(["Overwolf.exe", "OverwolfBrowser.exe"], enableResp.Status.WindowTriggerExes);
+        Assert.Equal(["Overwolf.exe", "OverwolfBrowser.exe", "CurseForge.exe"], enableResp.Status.WindowTriggerExes);
         Assert.Equal("Sleeping", Assert.Single(enableResp.Status.Profiles).State);
 
         DateTimeOffset now = DateTimeOffset.UtcNow;
@@ -1821,9 +1889,20 @@ public sealed class Phase3EngineAndProfilesTests : IDisposable
     [Fact]
     public async Task SleeperWorker_WindowTrigger_ComposesWithProcessTrigger_AndClearsOnDisable()
     {
-        string profilesDir = CreateOverwolfTestProfilesDir("profiles_wt_compose");
+        // Use real adobe-cc.json which composes process triggers (Photoshop.exe) with a window trigger (Creative Cloud.exe).
+        string profilesDir = Path.Combine(_tempDir, "profiles_wt_compose");
+        Directory.CreateDirectory(profilesDir);
+        File.Copy(
+            Path.Combine(ProfilesDirectory, "adobe-cc.json"),
+            Path.Combine(profilesDir, "adobe-cc.json"));
+
         var events = new List<string>();
-        var fakeScm = CreateOverwolfFakeScm(events);
+        var fakeScm = new FakeServiceControlManager(events);
+        fakeScm.Services["AdobeUpdateService"] = new ServiceConfigInfo(
+            ServiceOperationStatus.Success,
+            ServiceStartMode.Manual,
+            DelayedAutostart: false,
+            CurrentState: ServiceControlManager.ServiceStopped);
         var runningProcesses = new Dictionary<uint, string>();
 
         using var etw = new EtwProcessWatcher();
@@ -1832,39 +1911,38 @@ public sealed class Phase3EngineAndProfilesTests : IDisposable
 
         worker.LoadProfiles();
         worker.InitializeProfilesFromSnapshot(runningProcesses);
-        await worker.SetProfileEnabledAsync("curseforge-overwolf", enabled: true, CancellationToken.None);
 
         DateTimeOffset now = DateTimeOffset.UtcNow;
 
-        // Both CurseForge.exe (process trigger) and Overwolf.exe (visible window trigger) are active.
-        runningProcesses[901] = "CurseForge.exe";
-        runningProcesses[902] = "Overwolf.exe";
-        worker.OnProcessStarted(901, "CurseForge.exe");
-        Assert.True(worker.ReportWindowTriggers(["Overwolf.exe"], now).Ok);
+        // Both Photoshop.exe (process trigger) and Creative Cloud.exe (visible window trigger) are active.
+        runningProcesses[901] = "Photoshop.exe";
+        runningProcesses[902] = "Creative Cloud.exe";
+        worker.OnProcessStarted(901, "Photoshop.exe");
+        Assert.True(worker.ReportWindowTriggers(["Creative Cloud.exe"], now).Ok);
         await worker.DrainProfilesAsync(cancelFirst: false, TimeSpan.FromSeconds(3));
 
         ProfileStatusDto bothActive = Assert.Single(worker.GetStatusSnapshot().Profiles);
         Assert.Equal("Awake", bothActive.State);
         Assert.Equal(2, bothActive.ActiveTriggerCount);
 
-        // Closing Overwolf Appstore while CurseForge.exe stays open keeps profile Awake (1 trigger left).
+        // Closing Creative Cloud window to tray while Photoshop.exe stays open keeps profile Awake (1 trigger left).
         now = now.AddSeconds(3);
         Assert.True(worker.ReportWindowTriggers([], now).Ok);
-        ProfileStatusDto cfOnly = Assert.Single(worker.GetStatusSnapshot().Profiles);
-        Assert.Equal("Awake", cfOnly.State);
-        Assert.Equal(1, cfOnly.ActiveTriggerCount);
+        ProfileStatusDto psOnly = Assert.Single(worker.GetStatusSnapshot().Profiles);
+        Assert.Equal("Awake", psOnly.State);
+        Assert.Equal(1, psOnly.ActiveTriggerCount);
 
-        // Reopen Overwolf window, then close CurseForge.exe -> profile stays Awake via Overwolf window.
+        // Reopen Creative Cloud window, then close Photoshop.exe -> profile stays Awake via Creative Cloud window.
         now = now.AddSeconds(3);
-        Assert.True(worker.ReportWindowTriggers(["Overwolf.exe"], now).Ok);
+        Assert.True(worker.ReportWindowTriggers(["Creative Cloud.exe"], now).Ok);
         runningProcesses.Remove(901);
-        worker.OnProcessStopped(901, "CurseForge.exe");
-        ProfileStatusDto owOnly = Assert.Single(worker.GetStatusSnapshot().Profiles);
-        Assert.Equal("Awake", owOnly.State);
-        Assert.Equal(1, owOnly.ActiveTriggerCount);
+        worker.OnProcessStopped(901, "Photoshop.exe");
+        ProfileStatusDto ccOnly = Assert.Single(worker.GetStatusSnapshot().Profiles);
+        Assert.Equal("Awake", ccOnly.State);
+        Assert.Equal(1, ccOnly.ActiveTriggerCount);
 
         // Disabling the profile cleanly clears window-trigger state and removes it from windowTriggerExes.
-        IpcResponse disableResp = await worker.SetProfileEnabledAsync("curseforge-overwolf", enabled: false, CancellationToken.None);
+        IpcResponse disableResp = await worker.SetProfileEnabledAsync("adobe-cc", enabled: false, CancellationToken.None);
         Assert.True(disableResp.Ok);
         Assert.NotNull(disableResp.Status);
         Assert.Empty(disableResp.Status.WindowTriggerExes);
@@ -1873,7 +1951,7 @@ public sealed class Phase3EngineAndProfilesTests : IDisposable
 
         // Re-enabling when no triggers are running must NOT have a stale sentinel PID stuck Active.
         runningProcesses.Clear();
-        IpcResponse reEnableResp = await worker.SetProfileEnabledAsync("curseforge-overwolf", enabled: true, CancellationToken.None);
+        IpcResponse reEnableResp = await worker.SetProfileEnabledAsync("adobe-cc", enabled: true, CancellationToken.None);
         Assert.True(reEnableResp.Ok);
         Assert.NotNull(reEnableResp.Status);
         Assert.Equal("Sleeping", Assert.Single(reEnableResp.Status.Profiles).State);
@@ -1881,7 +1959,7 @@ public sealed class Phase3EngineAndProfilesTests : IDisposable
 
         // RestoreAllInPlaceAsync also cleanly clears an active window-trigger lease and resets windowTriggerExes.
         now = now.AddSeconds(3);
-        Assert.True(worker.ReportWindowTriggers(["Overwolf.exe"], now).Ok);
+        Assert.True(worker.ReportWindowTriggers(["Creative Cloud.exe"], now).Ok);
         await worker.DrainProfilesAsync(cancelFirst: false, TimeSpan.FromSeconds(3));
         Assert.Equal("Awake", Assert.Single(worker.GetStatusSnapshot().Profiles).State);
 
@@ -1891,6 +1969,75 @@ public sealed class Phase3EngineAndProfilesTests : IDisposable
         Assert.Empty(restoreResp.Status.WindowTriggerExes);
         Assert.Equal("Disabled", Assert.Single(restoreResp.Status.Profiles).State);
         Assert.Equal(0, Assert.Single(restoreResp.Status.Profiles).ActiveTriggerCount);
+    }
+
+    [Fact]
+    public async Task SleeperWorker_WindowTriggerOnlyProfile_HandlesSnapshotInitLeaseExpiryAndStickyDetectionCleanly()
+    {
+        string profilesDir = Path.Combine(_tempDir, "profiles_wt_only_sticky");
+        Directory.CreateDirectory(profilesDir);
+
+        File.WriteAllText(
+            Path.Combine(profilesDir, "window-only-suite.json"),
+            """
+            {
+              "id": "window-only-suite",
+              "displayName": "Window Only Suite",
+              "defaultEnabled": true,
+              "cooldownSeconds": 15,
+              "uiWarning": "Window-trigger-only profile test.",
+              "detectServices": ["MissingWindowOnlySvc"],
+              "detectPaths": ["Z:\\NonExistent\\DaemonSleeperWindowOnlyTest"],
+              "triggerProcesses": [],
+              "windowTriggerProcesses": ["CurseForge.exe", "Overwolf.exe"],
+              "managedServices": [{ "name": "MissingWindowOnlySvc", "startOnWake": true }],
+              "managedProcesses": [{ "executableName": "Overwolf.exe", "requireIoIdle": false }]
+            }
+            """);
+
+        var events = new List<string>();
+        var fakeScm = new FakeServiceControlManager(events);
+        var runningProcesses = new Dictionary<uint, string>
+        {
+            [1101] = "CurseForge.exe",
+            [1102] = "Overwolf.exe"
+        };
+
+        using var etw = new EtwProcessWatcher();
+        using var lifetime = new FakeHostApplicationLifetime();
+        using var worker = CreateOverwolfWorker(profilesDir, fakeScm, runningProcesses, events, etw, lifetime);
+
+        worker.LoadProfiles();
+        worker.InitializeProfilesFromSnapshot(runningProcesses);
+
+        // Snapshot init with empty triggerProcesses and uninstalled detectPaths starts safely in Sleeping (no crash, not installed yet).
+        ProfileStatusDto initial = Assert.Single(worker.GetStatusSnapshot().Profiles);
+        Assert.False(initial.IsInstalled);
+        Assert.Equal("Sleeping", initial.State);
+        Assert.Equal(["CurseForge.exe", "Overwolf.exe"], worker.GetStatusSnapshot().WindowTriggerExes);
+
+        // Visible CurseForge.exe window marks profile installed (sticky) and transitions to Awake.
+        DateTimeOffset t0 = DateTimeOffset.UtcNow;
+        Assert.True(worker.ReportWindowTriggers(["CurseForge.exe"], t0).Ok);
+        await worker.DrainProfilesAsync(cancelFirst: false, TimeSpan.FromSeconds(3));
+
+        ProfileStatusDto awake = Assert.Single(worker.GetStatusSnapshot().Profiles);
+        Assert.True(awake.IsInstalled);
+        Assert.Equal("Awake", awake.State);
+        Assert.Equal(1, awake.ActiveTriggerCount);
+
+        // Heartbeat expires after >20s -> enters 15s Cooldown -> after TTL (30s) + cooldown, sticky install keeps auto-sleep active!
+        worker.TickProfiles(t0.AddSeconds(21), CancellationToken.None);
+        Assert.Equal("Cooldown", Assert.Single(worker.GetStatusSnapshot().Profiles).State);
+
+        worker.TickProfiles(t0.AddSeconds(36), CancellationToken.None);
+        await worker.DrainProfilesAsync(cancelFirst: false, TimeSpan.FromSeconds(3));
+
+        ProfileStatusDto slept = Assert.Single(worker.GetStatusSnapshot().Profiles);
+        Assert.True(slept.IsInstalled);
+        Assert.Equal("Sleeping", slept.State);
+        Assert.Contains("KILL:Overwolf.exe:1102", events);
+        Assert.DoesNotContain(events, e => e.Contains("CurseForge.exe", StringComparison.OrdinalIgnoreCase));
     }
 
     [Fact]

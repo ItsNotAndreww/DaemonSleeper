@@ -24,9 +24,11 @@ public static class ProfileValidator
             return Invalid($"Profile '{profile.Id}' is missing a displayName.");
         }
 
-        if (profile.TriggerProcesses is null || profile.TriggerProcesses.Count == 0)
+        IReadOnlyList<TriggerProcessSpec> triggers = profile.TriggerProcesses ?? [];
+        IReadOnlyList<string> windowTriggers = profile.WindowTriggerProcesses ?? [];
+        if (triggers.Count == 0 && windowTriggers.Count == 0)
         {
-            return Invalid($"Profile '{profile.Id}' must declare at least one trigger process.");
+            return Invalid($"Profile '{profile.Id}' must declare at least one trigger process or window trigger process.");
         }
 
         if (profile.ManagedServices is null || profile.ManagedProcesses is null)
@@ -35,7 +37,7 @@ public static class ProfileValidator
         }
 
         var triggerBasenames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        foreach (TriggerProcessSpec trigger in profile.TriggerProcesses)
+        foreach (TriggerProcessSpec trigger in triggers)
         {
             if (trigger is null || string.IsNullOrWhiteSpace(trigger.ExecutableName))
             {
@@ -45,7 +47,6 @@ public static class ProfileValidator
             triggerBasenames.Add(ExtractBasename(trigger.ExecutableName));
         }
 
-        IReadOnlyList<string> windowTriggers = profile.WindowTriggerProcesses ?? [];
         foreach (string windowTrigger in windowTriggers)
         {
             if (!IpcRequestValidator.IsValidExecutableName(windowTrigger))
@@ -111,6 +112,7 @@ public static class ProfileValidator
         {
             DetectServices = profile.DetectServices ?? [],
             DetectPaths = profile.DetectPaths ?? [],
+            TriggerProcesses = triggers,
             WindowTriggerProcesses = windowTriggers,
             ManagedServices = safeServices,
             ManagedProcesses = safeProcesses

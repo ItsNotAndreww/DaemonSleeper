@@ -34,16 +34,16 @@ Memory savings are measured strictly as real **Private Working Set** (`PrivateWo
 
 | Profile | Default | Triggers | Managed Services & Helpers | Notes |
 | --- | --- | --- | --- | --- |
-| **Adobe Creative Cloud** (`adobe-cc`) | ON | `Creative Cloud.exe`, `Photoshop.exe`, `Illustrator.exe`, `Adobe Premiere Pro.exe`, `AfterFX.exe`, `InDesign.exe`, `Lightroom.exe`, `LightroomCC.exe`, `Acrobat.exe`, `AcroRd32.exe`, `Adobe Media Encoder.exe`, `Adobe Audition.exe`, `Bridge.exe` | `AdobeUpdateService`, `AdobeARMservice`, plus 15 helpers (`CoreSync.exe`, `CCLibrary.exe`, path-filtered `node.exe`, etc.) | Pauses cloud sync and font updates until reopened. Genuine Service (`AGSService`/`AGMService`) is never touched. |
+| **Adobe Creative Cloud** (`adobe-cc`) | ON | `Photoshop.exe`, `Illustrator.exe`, `Adobe Premiere Pro.exe`, `AfterFX.exe`, `InDesign.exe`, `Lightroom.exe`, `LightroomCC.exe`, `Acrobat.exe`, `AcroRd32.exe`, `Adobe Media Encoder.exe`, `Adobe Audition.exe`, `Bridge.exe` (plus visible `Creative Cloud.exe` window) | `AdobeUpdateService`, `AdobeARMservice`, plus 16 helpers (`Creative Cloud.exe`, `CoreSync.exe`, `CCLibrary.exe`, path-filtered `node.exe`, etc.) | Pauses cloud sync and font updates after closing to tray until reopened. Genuine Service (`AGSService`/`AGMService`) is never touched. |
 | **Battle.net** (`battle-net`) | ON | `Battle.net.exe`, `Battle.net Launcher.exe` | `battlenet_helpersvc`, path-filtered `Agent.exe` and `AgentHelper.exe`, `Battle.net Helper.exe` | Stops Battle.net Update Agent after patching finishes. Call of Duty RICOCHET anti-cheat is never touched. |
-| **CurseForge / Overwolf** (`curseforge-overwolf`) | **OFF** | `CurseForge.exe` (plus visible `Overwolf.exe` / `OverwolfBrowser.exe` windows) | `OverwolfUpdater`, `Overwolf.exe`, `OverwolfBrowser.exe`, `OverwolfHelper.exe`, `OverwolfHelper64.exe`, `OverwolfLauncher.exe` | Default OFF. Stays active while any Overwolf or CurseForge window is open and sleeps 15s after closing to tray; leave OFF only if you rely on headless Outplayed auto-clipping or in-game overlays. |
+| **CurseForge / Overwolf** (`curseforge-overwolf`) | **OFF** | Visible `CurseForge.exe`, `Overwolf.exe`, or `OverwolfBrowser.exe` windows | `OverwolfUpdater`, `Overwolf.exe`, `OverwolfBrowser.exe`, `OverwolfHelper.exe`, `OverwolfHelper64.exe`, `OverwolfLauncher.exe` | Default OFF. Stays active while any Overwolf or CurseForge window is open and sleeps 15s after closing to tray; leave OFF only if you rely on headless Outplayed auto-clipping or in-game overlays. |
 | **EA App** (`ea-app`) | ON | `EADesktop.exe`, `EALauncher.exe`, `EAUpdater.exe`, `Link2EA.exe` | `EABackgroundService`, `EALocalHostSvc.exe`, `EAConnect_microsoft.exe` | Stops `EABackgroundService` after cloud saves settle. EA Javelin anti-cheat is never touched. |
 | **Epic Games Launcher** (`epic-games`) | ON | `EpicGamesLauncher.exe` | `EpicOnlineServices`, `EpicWebHelper.exe` | Keeps `EpicOnlineServices` set to `Manual` so cross-play titles can still launch it on demand. |
 | **GOG Galaxy** (`gog-galaxy`) | ON | `GalaxyClient.exe` | `GalaxyClientService`, `GalaxyCommunication`, `GalaxyClient Helper.exe` | Stops Galaxy services and Chromium helpers once cloud save syncs complete. |
 | **Rockstar Games Launcher** (`rockstar-launcher`) | ON | Path-filtered `Launcher.exe` and `LauncherPatcher.exe` (`\Rockstar Games\Launcher\`) | `Rockstar Service`, `SocialClubHelper.exe` | Stops Rockstar background helpers after exit. BattlEye and Windows WebView2 are never touched. |
 | **Ubisoft Connect** (`ubisoft-connect`) | ON | `UbisoftConnect.exe`, `upc.exe`, `UbisoftGameLauncher.exe`, `UbisoftConnectUpdater.exe` | `UpcElevationService`, `UplayService.exe`, `UplayWebCore.exe`, `UbisoftExtension.exe` | Stops `UpcElevationService` and Chromium helpers after exit and cloud save sync. |
 
-CurseForge / Overwolf uses opt-in Session-1 visible-window tracking from the tray host so standalone Overwolf windows stay Active and sleep 15s after closing to tray. Minimize-to-tray game launchers like EA App and Ubisoft Connect remain pure process triggers and stay Active until you exit them from the tray so games and downloads aren't interrupted.
+Adobe Creative Cloud (`Creative Cloud.exe`) and CurseForge / Overwolf (`CurseForge.exe`, `Overwolf.exe`, `OverwolfBrowser.exe`) use Session-1 visible-window tracking from the tray host so their windows stay Active while open and sleep automatically after closing to tray. Minimize-to-tray game launchers like EA App and Ubisoft Connect remain pure process triggers and stay Active until you exit them from the tray so games and downloads aren't interrupted.
 
 ## Footprint & Architecture
 
@@ -61,21 +61,21 @@ Official builds are published only on [GitHub Releases](https://github.com/ItsNo
 
 | Package | Best For | Install / Uninstall |
 | --- | --- | --- |
-| `DaemonSleeper-Setup-v1.0.0.exe` | **Recommended** Inno Setup installer | Guided wizard; uninstall via Windows Settings |
-| `DaemonSleeper-v1.0.0-win-x64.zip` | Portable ZIP with `install.ps1` / `uninstall.ps1` | Elevated PowerShell scripts (supports `-KeepConfig`) |
+| `DaemonSleeper-Setup-v1.0.1.exe` | **Recommended** Inno Setup installer | Guided wizard; uninstall via Windows Settings |
+| `DaemonSleeper-v1.0.1-win-x64.zip` | Portable ZIP with `install.ps1` / `uninstall.ps1` | Elevated PowerShell scripts (supports `-KeepConfig`) |
 
-WinGet package submission is planned right after v1.0.0.
+WinGet package submission is planned right after v1.0.1.
 
 ### Option 1: Windows Installer (Recommended)
 
-1. Download `DaemonSleeper-Setup-v1.0.0.exe` from [GitHub Releases](https://github.com/ItsNotAndreww/DaemonSleeper/releases/latest) and run it.
-2. Follow the setup wizard. It installs the `DaemonSleeper` Windows service (`delayed-auto` with bounded crash recovery), registers `DaemonSleeper.Tray.exe` under `HKLM\...\Run`, adds a Start Menu shortcut, and launches the tray host de-elevated.
+1. Download `DaemonSleeper-Setup-v1.0.1.exe` from [GitHub Releases](https://github.com/ItsNotAndreww/DaemonSleeper/releases/latest) and run it.
+2. Follow the setup wizard. It installs the `DaemonSleeper` Windows service (`auto` startup with bounded crash recovery), registers `DaemonSleeper.Tray.exe` under `HKLM\...\Run`, adds a Start Menu shortcut, and launches the tray host de-elevated.
 
 Re-running the installer cleanly stops running processes and performs an in-place upgrade. To uninstall and automatically restore all managed services back to their original startup modes, use **Windows Settings -> Apps -> Installed apps -> DaemonSleeper**.
 
 ### Option 2: Portable ZIP (PowerShell)
 
-1. Download `DaemonSleeper-v1.0.0-win-x64.zip` from [GitHub Releases](https://github.com/ItsNotAndreww/DaemonSleeper/releases/latest) and extract it.
+1. Download `DaemonSleeper-v1.0.1-win-x64.zip` from [GitHub Releases](https://github.com/ItsNotAndreww/DaemonSleeper/releases/latest) and extract it.
 2. Open PowerShell as Administrator in the extracted folder and run:
 
 ```powershell
@@ -98,11 +98,11 @@ Every release publishes `SHA256SUMS.txt` alongside GitHub SLSA build provenance 
 
 ```powershell
 # Compare SHA-256 hash against SHA256SUMS.txt
-(Get-FileHash .\DaemonSleeper-Setup-v1.0.0.exe -Algorithm SHA256).Hash.ToLowerInvariant()
+(Get-FileHash .\DaemonSleeper-Setup-v1.0.1.exe -Algorithm SHA256).Hash.ToLowerInvariant()
 Get-Content .\SHA256SUMS.txt
 
 # Verify SLSA build provenance attestation (requires GitHub CLI)
-gh attestation verify .\DaemonSleeper-Setup-v1.0.0.exe -R ItsNotAndreww/DaemonSleeper
+gh attestation verify .\DaemonSleeper-Setup-v1.0.1.exe -R ItsNotAndreww/DaemonSleeper
 ```
 
 ## Safety and Anti-Cheat Compatibility

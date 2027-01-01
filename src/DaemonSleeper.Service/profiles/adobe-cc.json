@@ -15,7 +15,6 @@
     "%ProgramData%\\Adobe"
   ],
   "triggerProcesses": [
-    "Creative Cloud.exe",
     "Photoshop.exe",
     "Illustrator.exe",
     "Adobe Premiere Pro.exe",
@@ -28,6 +27,9 @@
     "Adobe Media Encoder.exe",
     "Adobe Audition.exe",
     "Bridge.exe"
+  ],
+  "windowTriggerProcesses": [
+    "Creative Cloud.exe"
   ],
   "managedServices": [
     {
@@ -54,6 +56,10 @@
     },
     {
       "executableName": "AdobeCollabSync.exe",
+      "requireIoIdle": true
+    },
+    {
+      "executableName": "Creative Cloud.exe",
       "requireIoIdle": true
     },
     {

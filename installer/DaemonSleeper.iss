@@ -2,7 +2,7 @@
 ; Builds DaemonSleeper-Setup-v<AppVersion>.exe without spawning powershell.exe.
 
 #ifndef AppVersion
-  #define AppVersion "1.0.0"
+  #define AppVersion "1.0.1"
 #endif
 
 #ifndef StagingDir
@@ -59,9 +59,11 @@ Filename: "{app}\DaemonSleeper.UI.exe"; WorkingDir: "{app}"; Description: "Open 
 [Code]
 const
   SC_MANAGER_CONNECT = $0001;
+  SERVICE_CHANGE_CONFIG = $0002;
   SERVICE_QUERY_STATUS = $0004;
   SERVICE_STOPPED = $00000001;
   SERVICE_RUNNING = $00000004;
+  SERVICE_CONFIG_DELAYED_AUTO_START_INFO = 3;
   SERVICE_NAME = 'DaemonSleeper';
 
 type
@@ -75,6 +77,10 @@ type
     dwWaitHint: DWORD;
   end;
 
+  TServiceDelayedAutoStartInfo = record
+    fDelayedAutostart: DWORD;
+  end;
+
 function OpenSCManagerW(lpMachineName: Longint; lpDatabaseName: Longint; dwDesiredAccess: DWORD): THandle;
   external 'OpenSCManagerW@advapi32.dll stdcall';
 
@@ -83,6 +89,9 @@ function OpenServiceW(hSCManager: THandle; lpServiceName: string; dwDesiredAcces
 
 function QueryServiceStatus(hService: THandle; var lpServiceStatus: TServiceStatus): BOOL;
   external 'QueryServiceStatus@advapi32.dll stdcall';
+
+function ChangeServiceConfig2W(hService: THandle; dwInfoLevel: DWORD; var lpInfo: TServiceDelayedAutoStartInfo): BOOL;
+  external 'ChangeServiceConfig2W@advapi32.dll stdcall';
 
 function CloseServiceHandle(hSCObject: THandle): BOOL;
   external 'CloseServiceHandle@advapi32.dll stdcall';
@@ -186,6 +195,30 @@ begin
   Result := '';
 end;
 
+procedure ClearServiceDelayedAutoStart(const Name: string);
+var
+  hScm, hSvc: THandle;
+  DelayedInfo: TServiceDelayedAutoStartInfo;
+begin
+  hScm := OpenSCManagerW(0, 0, SC_MANAGER_CONNECT);
+  if hScm = 0 then
+    Exit;
+  try
+    hSvc := OpenServiceW(hScm, Name, SERVICE_CHANGE_CONFIG);
+    if hSvc <> 0 then
+    begin
+      try
+        DelayedInfo.fDelayedAutostart := 0;
+        ChangeServiceConfig2W(hSvc, SERVICE_CONFIG_DELAYED_AUTO_START_INFO, DelayedInfo);
+      finally
+        CloseServiceHandle(hSvc);
+      end;
+    end;
+  finally
+    CloseServiceHandle(hScm);
+  end;
+end;
+
 procedure ConfigureAndStartService();
 var
   ScExe, ServiceExe, BinPathArg, SvcArgs: string;
@@ -196,9 +229,9 @@ begin
   BinPathArg := 'binPath= "\"' + ServiceExe + '\""';
 
   if ServiceExists(SERVICE_NAME) then
-    SvcArgs := 'config ' + SERVICE_NAME + ' ' + BinPathArg + ' start= delayed-auto DisplayName= "DaemonSleeper"'
+    SvcArgs := 'config ' + SERVICE_NAME + ' ' + BinPathArg + ' start= auto DisplayName= "DaemonSleeper"'
   else
-    SvcArgs := 'create ' + SERVICE_NAME + ' ' + BinPathArg + ' start= delayed-auto DisplayName= "DaemonSleeper"';
+    SvcArgs := 'create ' + SERVICE_NAME + ' ' + BinPathArg + ' start= auto DisplayName= "DaemonSleeper"';
 
   if (not Exec(ScExe, SvcArgs, '', SW_HIDE, ewWaitUntilTerminated, ResultCode)) or (ResultCode <> 0) then
   begin
@@ -211,6 +244,9 @@ begin
     end;
     Exit;
   end;
+
+  // Explicitly clear DelayedAutoStart on in-place upgrades from v1.0.0 (delayed-auto -> auto).
+  ClearServiceDelayedAutoStart(SERVICE_NAME);
 
   Exec(ScExe, 'description ' + SERVICE_NAME + ' "Sleeps idle background services and helper processes for desktop suites and game launchers on demand."', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
   Exec(ScExe, 'failure ' + SERVICE_NAME + ' reset= 86400 actions= restart/10000/restart/30000//', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
