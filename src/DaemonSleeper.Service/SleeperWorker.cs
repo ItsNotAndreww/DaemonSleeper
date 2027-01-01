@@ -768,9 +768,10 @@ public sealed partial class SleeperWorker : BackgroundService, ISleeperControlle
                 bool initialEnabled = settings.ProfileEnabledOverrides.TryGetValue(sanitized.Id, out bool enabledOverride)
                     ? enabledOverride
                     : sanitized.DefaultEnabled;
-                loaded.Add(new ProfileRuntime(sanitized, initialEnabled));
+                var runtime = new ProfileRuntime(sanitized, initialEnabled);
+                loaded.Add(runtime);
                 _logger.LogInformation(
-                    "Loaded profile '{Id}' ({DisplayName}): Enabled={Enabled} (Default={DefaultEnabled}), {Triggers} triggers, {Services} services, {Processes} processes, cooldown {Cooldown}s.",
+                    "Loaded profile '{Id}' ({DisplayName}): Enabled={Enabled} (Default={DefaultEnabled}), {Triggers} triggers, {Services} services, {Processes} processes, cooldown {Cooldown}s, respawnGrace {RespawnGrace}s.",
                     sanitized.Id,
                     sanitized.DisplayName,
                     initialEnabled,
@@ -778,7 +779,8 @@ public sealed partial class SleeperWorker : BackgroundService, ISleeperControlle
                     sanitized.TriggerProcesses.Count,
                     sanitized.ManagedServices.Count,
                     sanitized.ManagedProcesses.Count,
-                    sanitized.CooldownSeconds);
+                    sanitized.CooldownSeconds,
+                    (int)runtime.StateMachine.RespawnGraceDuration.TotalSeconds);
             }
             catch (Exception ex)
             {
@@ -1506,11 +1508,15 @@ public sealed partial class SleeperWorker : BackgroundService, ISleeperControlle
             }
 
             HasIoGuardedProcesses = _ioGuardedByExe.Count > 0;
+            TimeSpan? respawnGraceDuration = profile.RespawnGraceSeconds is int graceSeconds
+                ? TimeSpan.FromSeconds(graceSeconds)
+                : null;
             StateMachine = new ProfileStateMachine(
                 profile.Id,
                 TimeSpan.FromSeconds(Math.Max(0, profile.CooldownSeconds)),
                 hasIoGuardedProcesses: HasIoGuardedProcesses,
-                initialState: ProfileState.Sleeping);
+                initialState: ProfileState.Sleeping,
+                respawnGraceDuration: respawnGraceDuration);
         }
 
         public SuiteProfile Profile { get; }

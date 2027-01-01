@@ -2,8 +2,9 @@
   "id": "overwolf",
   "displayName": "Overwolf / Outplayed",
   "defaultEnabled": false,
-  "cooldownSeconds": 15,
-  "uiWarning": "Keeps Overwolf active while any Overwolf window is open, then sleeps 15s after closing to tray. Leave OFF if you rely on headless Outplayed auto-clipping or in-game overlays.",
+  "cooldownSeconds": 45,
+  "respawnGraceSeconds": 45,
+  "uiWarning": "Keeps Overwolf active while any Overwolf window is open, then sleeps 45s after closing to tray. Launch Outplayed directly, or leave OFF for headless tray/overlay use (auto-clipping or in-game overlays).",
   "detectServices": [
     "OverwolfUpdater"
   ],

@@ -13,7 +13,7 @@ DaemonSleeper puts idle background services and helper processes for heavy deskt
 
 ![DaemonSleeper sleeping Overwolf and freeing 278 MB Private Working Set](assets/before-after.gif)
 
-*Live capture on Windows 10 x64: closing Overwolf to tray triggers the 15s cooldown (sped up 4x) and frees 278.1 MB Private Working Set automatically, matching Windows Task Manager.*
+*Live capture on Windows 10 x64: closing Overwolf to tray triggers the cooldown (recorded with a 15s cooldown, sped up 4x) and frees 278.1 MB Private Working Set automatically, matching Windows Task Manager.*
 
 ## Why This Exists
 
@@ -28,7 +28,7 @@ Closing Adobe Creative Cloud, Overwolf/CurseForge, or modern game launchers stil
 
 All 9 shipped JSON profiles in `src/DaemonSleeper.Service/profiles/` (copied to `profiles/` in release builds) are verified end-to-end on Windows 10 x64. Uninstalled apps are separated into a Not Installed section and skipped by auto-sleep so they never touch unrelated processes or inflate saved memory totals.
 
-Memory savings are measured strictly as real **Private Working Set** (`PrivateWorkingSetSize`), matching Windows Task Manager 1:1. For example, Overwolf / Outplayed frees ~280-315 MB Private Working Set 15s after closing to tray.
+Memory savings are measured strictly as real **Private Working Set** (`PrivateWorkingSetSize`), matching Windows Task Manager 1:1. For example, Overwolf / Outplayed frees ~280-315 MB Private Working Set 45s after closing to tray.
 
 
 
@@ -40,7 +40,7 @@ Memory savings are measured strictly as real **Private Working Set** (`PrivateWo
 | **EA App** (`ea-app`) | ON | `EADesktop.exe`, `EALauncher.exe`, `EAUpdater.exe`, `Link2EA.exe` | `EABackgroundService`, `EALocalHostSvc.exe`, `EAConnect_microsoft.exe` | Stops `EABackgroundService` after cloud saves settle. EA Javelin anti-cheat is never touched. |
 | **Epic Games Launcher** (`epic-games`) | ON | `EpicGamesLauncher.exe` | `EpicOnlineServices`, `EpicWebHelper.exe` | Keeps `EpicOnlineServices` set to `Manual` so cross-play titles can still launch it on demand. |
 | **GOG Galaxy** (`gog-galaxy`) | ON | `GalaxyClient.exe` | `GalaxyClientService`, `GalaxyCommunication`, `GalaxyClient Helper.exe` | Stops Galaxy services and Chromium helpers once cloud save syncs complete. |
-| **Overwolf / Outplayed** (`overwolf`) | **OFF** | Visible `Overwolf.exe` or `OverwolfBrowser.exe` windows | `OverwolfUpdater`, `Overwolf.exe`, `OverwolfBrowser.exe`, `OverwolfHelper.exe`, `OverwolfHelper64.exe`, `OverwolfLauncher.exe` | Default OFF. Stays active while any Overwolf window is open and sleeps 15s after closing to tray; leave OFF if you rely on headless Outplayed auto-clipping or in-game overlays. |
+| **Overwolf / Outplayed** (`overwolf`) | **OFF** | Visible `Overwolf.exe` or `OverwolfBrowser.exe` windows | `OverwolfUpdater`, `Overwolf.exe`, `OverwolfBrowser.exe`, `OverwolfHelper.exe`, `OverwolfHelper64.exe`, `OverwolfLauncher.exe` | Default OFF. Stays active while any Overwolf window is open and sleeps 45s after closing to tray; launch Outplayed directly or leave OFF for headless tray/overlay use (auto-clipping or in-game overlays). |
 | **Rockstar Games Launcher** (`rockstar-launcher`) | ON | Path-filtered `Launcher.exe` and `LauncherPatcher.exe` (`\Rockstar Games\Launcher\`) | `Rockstar Service`, `SocialClubHelper.exe` | Stops Rockstar background helpers after exit. BattlEye and Windows WebView2 are never touched. |
 | **Ubisoft Connect** (`ubisoft-connect`) | ON | `UbisoftConnect.exe`, `upc.exe`, `UbisoftGameLauncher.exe`, `UbisoftConnectUpdater.exe` | `UpcElevationService`, `UplayService.exe`, `UplayWebCore.exe`, `UbisoftExtension.exe` | Stops `UpcElevationService` and Chromium helpers after exit and cloud save sync. |
 
@@ -114,7 +114,7 @@ DaemonSleeper runs strictly in user mode with zero kernel drivers and zero perma
 - **SCM `Manual` only (never `Disabled`):** Before switching a service to `Manual`, the service records its original startup mode atomically in `%ProgramData%\DaemonSleeper\baseline.json`. Services already set to `Disabled` in SCM or `baseline.json` are skipped untouched, and active service-host PIDs are never terminated.
 - **`pathContains` path verification:** Generic executable names (`node.exe`, `Agent.exe`, `AgentHelper.exe`, `Launcher.exe`) require a full-path substring match via `QueryFullProcessImageNameW`. If the path can't be read, the process is skipped safely.
 - **`IoGuard` I/O check:** Processes marked `requireIoIdle: true` must drop below 8 KB/s across 3 consecutive 5-second windows (`GetProcessIoCounters`) before sleeping. A 10-minute deferral cap (`SyncDeferredTimeout`) aborts the sleep pass instead of killing an active sync.
-- **`Loop-Breaker` & Respawn Grace:** When a managed helper spawns while a profile is sleeping, a 15-second grace window lets launching apps start their main trigger and wake services with zero strikes. If 3 grace windows expire without a trigger inside 10 minutes, the profile enters `LoopBroken` and pauses automatic sleeping until restart.
+- **`Loop-Breaker` & Respawn Grace:** When a managed helper spawns while a profile is sleeping, a 15-second default grace window (45s for Overwolf / Outplayed) lets launching apps start their main trigger and wake services with zero strikes. If 3 grace windows expire without a trigger inside 10 minutes, the profile enters `LoopBroken` and pauses automatic sleeping until restart.
 - **Hardened Named Pipe IPC:** The service listens on `\\.\pipe\DaemonSleeper.Ipc` with `FILE_FLAG_FIRST_PIPE_INSTANCE`, explicitly denies `NetworkSid`, grants `InteractiveSid` read/write only (no `CreateNewInstance`), and enforces a 4 KB request cap. The Medium-IL tray and UI clients connect with `TokenImpersonationLevel.Anonymous`.
 - **1-Click Restore & `--restore` CLI:** Click **1-Click Restore All** in the status window or tray menu to pause all profiles in-place and restore every recorded service back to its original startup mode. From an elevated shell, `DaemonSleeper.Service.exe --restore` stops the `DaemonSleeper` service first and restores every recorded service from `baseline.json` without editing `settings.json`.
 

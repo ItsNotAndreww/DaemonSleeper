@@ -12,6 +12,9 @@ public readonly record struct ProfileValidationResult(
 
 public static class ProfileValidator
 {
+    public const int MinRespawnGraceSeconds = 5;
+    public const int MaxRespawnGraceSeconds = 300;
+
     public static ProfileValidationResult ValidateAndSanitize(SuiteProfile? profile)
     {
         if (profile is null || !IpcRequestValidator.IsValidProfileId(profile.Id))
@@ -22,6 +25,13 @@ public static class ProfileValidator
         if (string.IsNullOrWhiteSpace(profile.DisplayName))
         {
             return Invalid($"Profile '{profile.Id}' is missing a displayName.");
+        }
+
+        if (profile.RespawnGraceSeconds is int respawnGraceSeconds &&
+            (respawnGraceSeconds < MinRespawnGraceSeconds || respawnGraceSeconds > MaxRespawnGraceSeconds))
+        {
+            return Invalid(
+                $"Profile '{profile.Id}' respawnGraceSeconds ({respawnGraceSeconds}) must be between {MinRespawnGraceSeconds} and {MaxRespawnGraceSeconds}.");
         }
 
         IReadOnlyList<TriggerProcessSpec> triggers = profile.TriggerProcesses ?? [];

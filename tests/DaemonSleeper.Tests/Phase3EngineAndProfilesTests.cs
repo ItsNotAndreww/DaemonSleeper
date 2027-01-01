@@ -73,10 +73,11 @@ public sealed class Phase3EngineAndProfilesTests : IDisposable
             Assert.True(seenIds.Add(profile.Id), $"Duplicate profile id '{profile.Id}' in '{fileName}'.");
             Assert.False(string.IsNullOrWhiteSpace(profile.DisplayName), $"Missing displayName in '{fileName}'.");
             Assert.False(string.IsNullOrWhiteSpace(profile.UiWarning), $"Missing uiWarning in '{fileName}'.");
-            int minCooldown = profile.Id.Equals("curseforge", StringComparison.OrdinalIgnoreCase) ||
-                              profile.Id.Equals("overwolf", StringComparison.OrdinalIgnoreCase)
+            int minCooldown = profile.Id.Equals("curseforge", StringComparison.OrdinalIgnoreCase)
                 ? 15
-                : 60;
+                : profile.Id.Equals("overwolf", StringComparison.OrdinalIgnoreCase)
+                    ? 45
+                    : 60;
             Assert.True(profile.CooldownSeconds >= minCooldown, $"Profile '{profile.Id}' cooldown must be >= {minCooldown}s.");
             Assert.True(
                 profile.TriggerProcesses.Count > 0 || profile.WindowTriggerProcesses.Count > 0,
@@ -224,13 +225,14 @@ public sealed class Phase3EngineAndProfilesTests : IDisposable
         Assert.Contains("15s", curseforge.UiWarning!, StringComparison.OrdinalIgnoreCase);
 
         // Overwolf / Outplayed: defaultEnabled MUST be false, parent Overwolf.exe first,
-        // 15s cooldown, window-trigger-only (Overwolf.exe + OverwolfBrowser.exe, NO CurseForge.exe),
+        // 45s cooldown and 45s respawn grace, window-trigger-only (Overwolf.exe + OverwolfBrowser.exe, NO CurseForge.exe),
         // OverwolfHelper64.exe included, and requireIoIdle=false (no cloud save sync; ad helpers constantly emit >8 KB/s I/O).
         SuiteProfile overwolf = Load("overwolf.json");
         Assert.Equal("overwolf", overwolf.Id);
         Assert.Equal("Overwolf / Outplayed", overwolf.DisplayName);
         Assert.False(overwolf.DefaultEnabled);
-        Assert.Equal(15, overwolf.CooldownSeconds);
+        Assert.Equal(45, overwolf.CooldownSeconds);
+        Assert.Equal(45, overwolf.RespawnGraceSeconds);
         Assert.Equal(["OverwolfUpdater"], overwolf.DetectServices.ToArray());
         Assert.Equal([@"%ProgramFiles(x86)%\Overwolf", @"%ProgramData%\Overwolf"], overwolf.DetectPaths.ToArray());
         Assert.Empty(overwolf.TriggerProcesses);
@@ -283,11 +285,25 @@ public sealed class Phase3EngineAndProfilesTests : IDisposable
         SuiteProfile ubisoft = Load("ubisoft-connect.json");
         Assert.Contains(ubisoft.TriggerProcesses, t => t.ExecutableName.Equals("UbisoftConnectUpdater.exe", StringComparison.OrdinalIgnoreCase));
 
-        // Overwolf / Outplayed: uiWarning explains visible-window awareness, 15s sleep, Outplayed, and overlays
+        // Overwolf / Outplayed: uiWarning explains visible-window awareness, 45s sleep, Outplayed, and overlays
         Assert.Contains("Overwolf", overwolf.UiWarning!, StringComparison.OrdinalIgnoreCase);
-        Assert.Contains("15s", overwolf.UiWarning!, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("sleeps 45s after closing to tray", overwolf.UiWarning!, StringComparison.OrdinalIgnoreCase);
         Assert.Contains("Outplayed", overwolf.UiWarning!, StringComparison.OrdinalIgnoreCase);
         Assert.Contains("overlays", overwolf.UiWarning!, StringComparison.OrdinalIgnoreCase);
+
+        // Hard invariant: ONLY overwolf specifies custom respawnGraceSeconds (45); all other 8 profiles omit it (default 15s).
+        foreach (string fileName in ExpectedProfileFiles)
+        {
+            SuiteProfile p = Load(fileName);
+            if (p.Id.Equals("overwolf", StringComparison.OrdinalIgnoreCase))
+            {
+                Assert.Equal(45, p.RespawnGraceSeconds);
+            }
+            else
+            {
+                Assert.Null(p.RespawnGraceSeconds);
+            }
+        }
 
         // Hard invariant: ONLY adobe-cc, curseforge, and overwolf opt into windowTriggerProcesses; all other 6 profiles remain pure process triggers.
         foreach (string fileName in ExpectedProfileFiles)
@@ -394,6 +410,74 @@ public sealed class Phase3EngineAndProfilesTests : IDisposable
         ProfileValidationResult badVal = ProfileValidator.ValidateAndSanitize(badProfile);
         Assert.False(badVal.IsValid);
         Assert.Null(badVal.SanitizedProfile);
+    }
+
+    [Fact]
+    public void ProfileValidator_ValidatesOptionalRespawnGraceSecondsBounds_AndDefaultsOmittedTo15()
+    {
+        const string omittedJson = """
+            {
+              "id": "default-grace",
+              "displayName": "Default Grace",
+              "cooldownSeconds": 60,
+              "triggerProcesses": ["App.exe"],
+              "managedServices": [],
+              "managedProcesses": [{ "executableName": "Helper.exe", "requireIoIdle": false }]
+            }
+            """;
+
+        SuiteProfile? omitted = DaemonJsonContext.DeserializeUtf8(
+            Encoding.UTF8.GetBytes(omittedJson),
+            DaemonJsonContext.Default.SuiteProfile);
+        Assert.NotNull(omitted);
+        Assert.Null(omitted.RespawnGraceSeconds);
+        ProfileValidationResult omittedVal = ProfileValidator.ValidateAndSanitize(omitted);
+        Assert.True(omittedVal.IsValid, omittedVal.Error);
+        SuiteProfile sanitizedOmitted = omittedVal.SanitizedProfile!;
+        Assert.Null(sanitizedOmitted.RespawnGraceSeconds);
+
+        var defaultSm = new ProfileStateMachine(
+            sanitizedOmitted.Id,
+            TimeSpan.FromSeconds(sanitizedOmitted.CooldownSeconds),
+            respawnGraceDuration: sanitizedOmitted.RespawnGraceSeconds is int omittedGrace
+                ? TimeSpan.FromSeconds(omittedGrace)
+                : null);
+        Assert.Equal(TimeSpan.FromSeconds(15), defaultSm.RespawnGraceDuration);
+
+        const string customJson = """
+            {
+              "id": "custom-grace",
+              "displayName": "Custom Grace",
+              "cooldownSeconds": 45,
+              "respawnGraceSeconds": 45,
+              "triggerProcesses": ["App.exe"],
+              "managedServices": [],
+              "managedProcesses": [{ "executableName": "Helper.exe", "requireIoIdle": false }]
+            }
+            """;
+
+        SuiteProfile? custom = DaemonJsonContext.DeserializeUtf8(
+            Encoding.UTF8.GetBytes(customJson),
+            DaemonJsonContext.Default.SuiteProfile);
+        Assert.NotNull(custom);
+        Assert.Equal(45, custom.RespawnGraceSeconds);
+        ProfileValidationResult customVal = ProfileValidator.ValidateAndSanitize(custom);
+        Assert.True(customVal.IsValid, customVal.Error);
+        Assert.Equal(45, customVal.SanitizedProfile!.RespawnGraceSeconds);
+
+        // Inclusive bounds: 5 and 300 are valid.
+        Assert.True(ProfileValidator.ValidateAndSanitize(custom with { RespawnGraceSeconds = 5 }).IsValid);
+        Assert.True(ProfileValidator.ValidateAndSanitize(custom with { RespawnGraceSeconds = 300 }).IsValid);
+
+        // Out-of-range values (< 5 or > 300) MUST be rejected.
+        foreach (int invalidGrace in new[] { -1, 0, 4, 301, 600 })
+        {
+            ProfileValidationResult invalidVal = ProfileValidator.ValidateAndSanitize(
+                custom with { RespawnGraceSeconds = invalidGrace });
+            Assert.False(invalidVal.IsValid, $"Expected respawnGraceSeconds={invalidGrace} to be rejected.");
+            Assert.Null(invalidVal.SanitizedProfile);
+            Assert.Contains("respawnGraceSeconds", invalidVal.Error, StringComparison.OrdinalIgnoreCase);
+        }
     }
 
     [Fact]
@@ -1744,9 +1828,10 @@ public sealed class Phase3EngineAndProfilesTests : IDisposable
         var fakeScm = CreateOverwolfFakeScm(events);
         var runningProcesses = new Dictionary<uint, string>();
 
+        var logger = new CapturingLogger<SleeperWorker>();
         using var etw = new EtwProcessWatcher();
         using var lifetime = new FakeHostApplicationLifetime();
-        using var worker = CreateOverwolfWorker(profilesDir, fakeScm, runningProcesses, events, etw, lifetime);
+        using var worker = CreateOverwolfWorker(profilesDir, fakeScm, runningProcesses, events, etw, lifetime, logger);
 
         worker.LoadProfiles();
         worker.InitializeProfilesFromSnapshot(runningProcesses);
@@ -1762,19 +1847,22 @@ public sealed class Phase3EngineAndProfilesTests : IDisposable
         Assert.Equal(["Overwolf.exe", "OverwolfBrowser.exe"], enableResp.Status.WindowTriggerExes);
         Assert.Equal("Sleeping", Assert.Single(enableResp.Status.Profiles).State);
 
-        DateTimeOffset now = DateTimeOffset.UtcNow;
-
-        // Repeat 4 standalone Overwolf launches: each enters 15s grace on Overwolf.exe spawn,
-        // then ReportWindowTriggers(["Overwolf.exe"]) cancels grace, wakes OverwolfUpdater, and records 0 strikes.
+        // Repeat 4 standalone Overwolf launches: each enters 45s grace on Overwolf.exe spawn,
+        // does NOT sleep at 16s, and ReportWindowTriggers(["Overwolf.exe"]) at 30s cancels grace, wakes OverwolfUpdater, and records 0 strikes.
         for (uint i = 1; i <= 4; i++)
         {
             events.Clear();
             runningProcesses[500 + i] = "Overwolf.exe";
             worker.OnProcessStarted(500 + i, "Overwolf.exe");
+            DateTimeOffset respawnNow = DateTimeOffset.UtcNow;
             Assert.Equal("Cooldown", Assert.Single(worker.GetStatusSnapshot().Profiles).State);
 
-            now = now.AddSeconds(2);
-            IpcResponse reportResp = worker.ReportWindowTriggers(["overwolf.exe"], now);
+            // Must NOT sleep at +16s (past the 15s default grace).
+            worker.TickProfiles(respawnNow.AddSeconds(16), CancellationToken.None);
+            Assert.Equal("Cooldown", Assert.Single(worker.GetStatusSnapshot().Profiles).State);
+            Assert.DoesNotContain(events, e => e.StartsWith("KILL:", StringComparison.Ordinal));
+
+            IpcResponse reportResp = worker.ReportWindowTriggers(["overwolf.exe"], respawnNow.AddSeconds(30));
             Assert.True(reportResp.Ok);
             await worker.DrainProfilesAsync(cancelFirst: false, TimeSpan.FromSeconds(3));
 
@@ -1784,39 +1872,53 @@ public sealed class Phase3EngineAndProfilesTests : IDisposable
             Assert.Contains("START:OverwolfUpdater", events);
             Assert.DoesNotContain(events, e => e.StartsWith("KILL:", StringComparison.Ordinal));
 
-            // Close to tray -> empty window report -> enters 15s cooldown -> sleeps cleanly.
-            now = now.AddSeconds(5);
-            IpcResponse clearResp = worker.ReportWindowTriggers([], now);
+            // Close to tray -> empty window report -> enters 45s cooldown -> sleeps cleanly.
+            DateTimeOffset closeAt = respawnNow.AddSeconds(35);
+            IpcResponse clearResp = worker.ReportWindowTriggers([], closeAt);
             Assert.True(clearResp.Ok);
             Assert.Equal("Cooldown", Assert.Single(worker.GetStatusSnapshot().Profiles).State);
 
-            now = now.AddSeconds(15);
-            worker.TickProfiles(now, CancellationToken.None);
+            worker.TickProfiles(closeAt.AddSeconds(44), CancellationToken.None);
+            Assert.Equal("Cooldown", Assert.Single(worker.GetStatusSnapshot().Profiles).State);
+
+            worker.TickProfiles(closeAt.AddSeconds(45), CancellationToken.None);
             await worker.DrainProfilesAsync(cancelFirst: false, TimeSpan.FromSeconds(3));
             Assert.Equal("Sleeping", Assert.Single(worker.GetStatusSnapshot().Profiles).State);
             runningProcesses.Clear();
-            now = now.AddSeconds(5);
         }
 
-        // Still 0 loop-breaker strikes: 2 expired respawns re-sleep cleanly; only the 3rd trips LoopBroken.
+        // Log messages report the profile's actual 45s grace duration.
+        Assert.Contains(logger.Entries, e => e.Message.Contains("respawnGrace 45s", StringComparison.Ordinal));
+        Assert.Contains(logger.Entries, e => e.Message.Contains("45s grace", StringComparison.Ordinal));
+        Assert.DoesNotContain(logger.Entries, e => e.Message.Contains("15s grace", StringComparison.Ordinal));
+
+        // Still 0 loop-breaker strikes: 2 expired 45s respawns re-sleep cleanly (NOT at 16s); only the 3rd within 10 minutes trips LoopBroken.
+        DateTimeOffset strikeClock = default;
         for (int strike = 1; strike <= 2; strike++)
         {
             worker.OnProcessStarted((uint)(600 + strike), "Overwolf.exe");
-            now = now.AddSeconds(15);
-            worker.TickProfiles(now, CancellationToken.None);
+            if (strike == 1)
+            {
+                strikeClock = DateTimeOffset.UtcNow;
+                worker.TickProfiles(strikeClock.AddSeconds(16), CancellationToken.None);
+                Assert.Equal("Cooldown", Assert.Single(worker.GetStatusSnapshot().Profiles).State);
+            }
+
+            strikeClock = strikeClock.AddSeconds(45);
+            worker.TickProfiles(strikeClock, CancellationToken.None);
             await worker.DrainProfilesAsync(cancelFirst: false, TimeSpan.FromSeconds(3));
             Assert.Equal("Sleeping", Assert.Single(worker.GetStatusSnapshot().Profiles).State);
-            now = now.AddSeconds(5);
+            strikeClock = strikeClock.AddSeconds(5);
         }
 
         worker.OnProcessStarted(603, "Overwolf.exe");
-        now = now.AddSeconds(15);
-        worker.TickProfiles(now, CancellationToken.None);
+        strikeClock = strikeClock.AddSeconds(45);
+        worker.TickProfiles(strikeClock, CancellationToken.None);
         Assert.Equal("LoopBroken", Assert.Single(worker.GetStatusSnapshot().Profiles).State);
     }
 
     [Fact]
-    public async Task SleeperWorker_WindowTrigger_BlocksManualSleep_AndSleeps15sAfterClosingToTray()
+    public async Task SleeperWorker_WindowTrigger_BlocksManualSleep_AndSleeps45sAfterClosingToTray()
     {
         string profilesDir = CreateOverwolfTestProfilesDir("profiles_wt_manual");
         var events = new List<string>();
@@ -1852,16 +1954,20 @@ public sealed class Phase3EngineAndProfilesTests : IDisposable
         Assert.Empty(events);
         Assert.Equal("Awake", Assert.Single(blocked.Status!.Profiles).State);
 
-        // Closing to tray sends empty report -> enters 15s cooldown -> sleeps cleanly at +15s.
+        // Closing to tray sends empty report -> enters 45s cooldown -> sleeps cleanly at +45s.
         now = now.AddSeconds(4);
         Assert.True(worker.ReportWindowTriggers([], now).Ok);
         Assert.Equal("Cooldown", Assert.Single(worker.GetStatusSnapshot().Profiles).State);
 
-        worker.TickProfiles(now.AddSeconds(14), CancellationToken.None);
+        worker.TickProfiles(now.AddSeconds(16), CancellationToken.None);
         Assert.Equal("Cooldown", Assert.Single(worker.GetStatusSnapshot().Profiles).State);
         Assert.Empty(events);
 
-        worker.TickProfiles(now.AddSeconds(15), CancellationToken.None);
+        worker.TickProfiles(now.AddSeconds(44), CancellationToken.None);
+        Assert.Equal("Cooldown", Assert.Single(worker.GetStatusSnapshot().Profiles).State);
+        Assert.Empty(events);
+
+        worker.TickProfiles(now.AddSeconds(45), CancellationToken.None);
         await worker.DrainProfilesAsync(cancelFirst: false, TimeSpan.FromSeconds(3));
 
         Assert.Equal("Sleeping", Assert.Single(worker.GetStatusSnapshot().Profiles).State);
@@ -1912,8 +2018,12 @@ public sealed class Phase3EngineAndProfilesTests : IDisposable
         Assert.Equal("Cooldown", expiredDto.State);
         Assert.Equal(0, expiredDto.ActiveTriggerCount);
 
-        // 15s cooldown later (T0+45s) -> sleeps cleanly so profile never stays stuck Active forever.
-        worker.TickProfiles(t0.AddSeconds(45), CancellationToken.None);
+        // Still in 45s cooldown at T0+46s (16s after lease expiry).
+        worker.TickProfiles(t0.AddSeconds(46), CancellationToken.None);
+        Assert.Equal("Cooldown", Assert.Single(worker.GetStatusSnapshot().Profiles).State);
+
+        // 45s cooldown later (T0+75s) -> sleeps cleanly so profile never stays stuck Active forever.
+        worker.TickProfiles(t0.AddSeconds(75), CancellationToken.None);
         await worker.DrainProfilesAsync(cancelFirst: false, TimeSpan.FromSeconds(3));
         Assert.Equal("Sleeping", Assert.Single(worker.GetStatusSnapshot().Profiles).State);
         Assert.Contains("KILL:Overwolf.exe:801", events);
@@ -2702,7 +2812,8 @@ public sealed class Phase3EngineAndProfilesTests : IDisposable
         Dictionary<uint, string> runningProcesses,
         List<string> events,
         EtwProcessWatcher etw,
-        FakeHostApplicationLifetime lifetime)
+        FakeHostApplicationLifetime lifetime,
+        Microsoft.Extensions.Logging.ILogger<SleeperWorker>? logger = null)
     {
         var baselineStore = new BaselineStore(_baselinePath);
         var settingsStore = new SettingsStore(Path.Combine(_tempDir, Path.GetFileName(profilesDir) + "_settings.json"));
@@ -2714,7 +2825,7 @@ public sealed class Phase3EngineAndProfilesTests : IDisposable
             new IoGuard(),
             etw,
             lifetime,
-            Microsoft.Extensions.Logging.Abstractions.NullLogger<SleeperWorker>.Instance,
+            logger ?? Microsoft.Extensions.Logging.Abstractions.NullLogger<SleeperWorker>.Instance,
             getRunningProcesses: () => new Dictionary<uint, string>(runningProcesses),
             terminateProcess: (pid, exe, _) =>
             {

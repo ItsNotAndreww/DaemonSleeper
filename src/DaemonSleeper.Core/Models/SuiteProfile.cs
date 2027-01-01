@@ -22,6 +22,7 @@ public sealed record SuiteProfile
     public required IReadOnlyList<ManagedServiceSpec> ManagedServices { get; init; }
     public required IReadOnlyList<ManagedProcessSpec> ManagedProcesses { get; init; }
     public int CooldownSeconds { get; init; } = 60;
+    public int? RespawnGraceSeconds { get; init; }
 }
 
 [JsonConverter(typeof(TriggerProcessSpecJsonConverter))]

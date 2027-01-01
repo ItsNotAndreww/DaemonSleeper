@@ -48,12 +48,18 @@ public sealed class ProfileStateMachine
         bool hasIoGuardedProcesses = false,
         ProfileState initialState = ProfileState.Sleeping,
         TimeSpan? loopBreakerWindow = null,
-        int maxRespawnsInWindow = DefaultMaxRespawnsInWindow)
+        int maxRespawnsInWindow = DefaultMaxRespawnsInWindow,
+        TimeSpan? respawnGraceDuration = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(profileId);
         if (cooldownDuration.HasValue && cooldownDuration.Value < TimeSpan.Zero)
         {
             throw new ArgumentOutOfRangeException(nameof(cooldownDuration));
+        }
+
+        if (respawnGraceDuration.HasValue && respawnGraceDuration.Value < TimeSpan.Zero)
+        {
+            throw new ArgumentOutOfRangeException(nameof(respawnGraceDuration));
         }
 
         if (loopBreakerWindow.HasValue && loopBreakerWindow.Value <= TimeSpan.Zero)
@@ -68,7 +74,8 @@ public sealed class ProfileStateMachine
 
         ProfileId = profileId;
         CooldownDuration = cooldownDuration ?? DefaultCooldown;
-        RespawnGraceDuration = CooldownDuration < DefaultRespawnGrace ? CooldownDuration : DefaultRespawnGrace;
+        RespawnGraceDuration = respawnGraceDuration ??
+            (CooldownDuration < DefaultRespawnGrace ? CooldownDuration : DefaultRespawnGrace);
         LoopBreakerWindow = loopBreakerWindow ?? DefaultLoopBreakerWindow;
         _hasIoGuardedProcesses = hasIoGuardedProcesses;
         _maxRespawnsInWindow = maxRespawnsInWindow;

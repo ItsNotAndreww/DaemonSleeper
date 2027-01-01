@@ -186,6 +186,86 @@ public sealed class ProfileStateMachineTests
     }
 
     [Fact]
+    public void RespawnWhileSleeping_UsesCustom45SecondRespawnGrace_AndZeroStrikesWhenTriggerOpensWithin45Seconds()
+    {
+        Assert.Throws<ArgumentOutOfRangeException>(() =>
+            new ProfileStateMachine(
+                "bad-grace",
+                cooldownDuration: TimeSpan.FromSeconds(45),
+                respawnGraceDuration: TimeSpan.FromSeconds(-1)));
+
+        var sm = new ProfileStateMachine(
+            "overwolf",
+            cooldownDuration: TimeSpan.FromSeconds(45),
+            hasIoGuardedProcesses: false,
+            respawnGraceDuration: TimeSpan.FromSeconds(45));
+
+        Assert.Equal(TimeSpan.FromSeconds(45), sm.RespawnGraceDuration);
+        Assert.Equal(TimeSpan.FromMinutes(10), sm.LoopBreakerWindow);
+
+        // 1. Respawn while Sleeping -> enters 45s grace: must NOT sleep at 16s or 44s; wakes with 0 strikes if trigger opens at 30s.
+        DateTimeOffset now = T0;
+        for (uint i = 1; i <= 3; i++)
+        {
+            StateTransitionResult respawn = sm.OnManagedProcessRespawned(now);
+            Assert.Equal(ProfileState.Sleeping, respawn.PreviousState);
+            Assert.Equal(ProfileState.Cooldown, respawn.NewState);
+            Assert.Equal(ProfileAction.None, respawn.Action);
+            Assert.Equal(now.AddSeconds(45), sm.CooldownEndsAt);
+
+            // Must NOT sleep at 16s (past the 15s default grace).
+            StateTransitionResult at16 = sm.OnTick(now.AddSeconds(16));
+            Assert.Equal(ProfileState.Cooldown, at16.NewState);
+            Assert.Equal(ProfileAction.None, at16.Action);
+
+            // Trigger opens at 30s (within 45s grace) -> cancels grace, wakes services, records 0 strikes.
+            now = now.AddSeconds(30);
+            StateTransitionResult wake = sm.OnTriggerStarted(9000 + i, now);
+            Assert.Equal(ProfileState.Cooldown, wake.PreviousState);
+            Assert.Equal(ProfileState.Awake, wake.NewState);
+            Assert.Equal(ProfileAction.WakeServices, wake.Action);
+            Assert.Null(sm.CooldownEndsAt);
+
+            now = now.AddSeconds(5);
+            Assert.Equal(ProfileState.Cooldown, sm.OnTriggerStopped(9000 + i, now).NewState);
+            Assert.Equal(now.AddSeconds(45), sm.CooldownEndsAt);
+
+            // Normal 45s close-to-tray cooldown: still Cooldown at 44s, sleeps at 45s.
+            Assert.Equal(ProfileState.Cooldown, sm.OnTick(now.AddSeconds(44)).NewState);
+            now = now.AddSeconds(45);
+            StateTransitionResult slept = sm.OnTick(now);
+            Assert.Equal(ProfileState.Sleeping, slept.NewState);
+            Assert.Equal(ProfileAction.ExecuteSleep, slept.Action);
+            now = now.AddSeconds(5);
+        }
+
+        // 2. No trigger appears during 45s grace -> does NOT sleep at 16s or 44s, sleeps at 45s.
+        //    0 strikes were accumulated above, so 2 expired 45s cycles re-sleep cleanly and the 3rd (3x45s = 135s < 600s) trips LoopBroken.
+        for (int strike = 1; strike <= 2; strike++)
+        {
+            Assert.Equal(ProfileState.Cooldown, sm.OnManagedProcessRespawned(now).NewState);
+            Assert.Equal(now.AddSeconds(45), sm.CooldownEndsAt);
+            Assert.Equal(ProfileState.Cooldown, sm.OnTick(now.AddSeconds(16)).NewState);
+            Assert.Equal(ProfileState.Cooldown, sm.OnTick(now.AddSeconds(44)).NewState);
+
+            now = now.AddSeconds(45);
+            StateTransitionResult resleep = sm.OnTick(now);
+            Assert.Equal(ProfileState.Sleeping, resleep.NewState);
+            Assert.Equal(ProfileAction.ExecuteSleep, resleep.Action);
+            now = now.AddSeconds(5);
+        }
+
+        Assert.Equal(ProfileState.Cooldown, sm.OnManagedProcessRespawned(now).NewState);
+        Assert.Equal(ProfileState.Cooldown, sm.OnTick(now.AddSeconds(16)).NewState);
+        Assert.Equal(ProfileState.Cooldown, sm.OnTick(now.AddSeconds(44)).NewState);
+
+        now = now.AddSeconds(45);
+        StateTransitionResult loopBroken = sm.OnTick(now);
+        Assert.Equal(ProfileState.LoopBroken, loopBroken.NewState);
+        Assert.Equal(ProfileAction.EnterLoopBroken, loopBroken.Action);
+    }
+
+    [Fact]
     public void TriggerStartDuringRespawnGrace_CancelsGraceWakesServicesAndRecordsZeroStrikes()
     {
         var sm = new ProfileStateMachine("curseforge-overwolf", cooldownDuration: TimeSpan.FromSeconds(15), hasIoGuardedProcesses: false);
